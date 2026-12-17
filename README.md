@@ -4,7 +4,7 @@ This repository currently contains R code supporting analyses of radiographic pe
 
 ## Scope and associated publications
 
-The datasets and R scripts in this repository accompany three related publications addressing complementary aspects of radiographic skeletal assessment in common dolphins (*Delphinus delphis*).
+The R scripts in this repository accompany three related publications addressing complementary aspects of radiographic skeletal assessment in common dolphins (*Delphinus delphis*).
 
 ### 1. Cross-species applicability of a bone-ageing method in delphinids
 
