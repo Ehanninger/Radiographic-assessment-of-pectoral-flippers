@@ -1,0 +1,3785 @@
+---
+title: "Bone Aging"
+author: "Evi Hanninger"
+date: "21/01/2025"
+output: 
+  html_document:
+    code_folding: hide
+    toc: true
+---
+
+```{r setup, include=FALSE}
+
+# Load necessary libraries
+library(knitr)
+library(htmltools)
+library(rmarkdown)
+
+```
+
+## **1. Females**
+
+### **a) Load libraries**
+
+```{r libraries1, results=FALSE, message=FALSE}
+
+install_if_needed <- function(pkg) {
+  if (!requireNamespace(pkg, quietly = TRUE)) {
+    install.packages(pkg)
+  }
+}
+
+install_if_needed("dplyr")
+install_if_needed("ggplot2")
+install_if_needed("readxl")
+install_if_needed("writexl")
+install_if_needed("openxlsx")
+
+library(dplyr)
+library(ggplot2)
+library(readxl)
+library(writexl)
+library(openxlsx)
+
+
+```
+
+### **b) Load and prepare data**
+
+```{r data prep1, results='hide', message=FALSE}
+
+
+rm(list = ls())
+
+# READ exactly as before, but treat "ND", "NA", and blank cells as missing
+PolynomialRegrF <- read_excel(
+  "C:/Users/ehanninger/OneDrive - Massey University/Desktop/Evis PhD/Chapters/Chapter 4 Bone age/Statistical analysis/5. Scores for the whole data set.xlsx",
+  sheet = "Females_Aging",
+  na = c("ND", "NA", "")
+) %>%
+  mutate(Age = as.numeric(Age)) %>%   # ensure Age is numeric
+  filter(!is.na(Age))   %>%              # drop rows with missing Age
+  filter(!ID %in% c("W08-17Dd",
+                    "KS12-13Dd",
+                    "KS19-20Dd",
+                    "KS19-17Dd"))
+# Sanity check
+stopifnot(is.numeric(PolynomialRegrF$Age))
+
+
+
+```
+
+### **c) Combined score, average F**
+
+```{r polynomial regression F comb avg}
+
+
+set.seed(42)
+
+library(dplyr)
+library(tibble)
+library(ggplot2)
+library(readxl)
+library(writexl)
+
+# ============================================================
+# CHECKS
+# ============================================================
+
+stopifnot(exists("PolynomialRegrF"))
+stopifnot(all(c("ID", "Age") %in% names(PolynomialRegrF)))
+
+fmt_coef <- function(x) formatC(x, digits = 6, format = "fg")
+
+# ============================================================
+# LOOCV polynomial fitter (degree 2)
+# - creates: <out_name>_Final  (full-data fit predictions)
+# - creates: <out_name>_LOOCV  (leave-one-out predictions)
+# - prints polynomial equation from full-data fit
+# ============================================================
+
+fit_poly_loocv_for_score <- function(df, score_col, out_name, degree = 2L) {
+
+  stopifnot(score_col %in% names(df))
+  stopifnot(all(c("ID", "Age") %in% names(df)))
+
+  n <- nrow(df)
+  loocv_pred <- rep(NA_real_, n)
+
+  form <- as.formula(paste0("Age ~ poly(", score_col, ", ", degree, ", raw = TRUE)"))
+
+  # ---- LOOCV loop ----
+  for (i in seq_len(n)) {
+
+    train_data <- df[-i, , drop = FALSE]
+    test_data  <- df[i,  , drop = FALSE]
+
+    # if predictor is NA for the left-out sample, prediction remains NA
+    if (is.na(test_data[[score_col]]) || is.na(test_data$Age)) {
+      loocv_pred[i] <- NA_real_
+      next
+    }
+
+    mod <- lm(form, data = train_data)
+    loocv_pred[i] <- as.numeric(predict(mod, newdata = test_data))
+  }
+
+  # store LOOCV predictions
+  loocv_name <- paste0(out_name, "_LOOCV")
+  df[[loocv_name]] <- loocv_pred
+
+  # final model on full data (equation + final preds)
+  final_model <- lm(form, data = df)
+  coefs <- coef(final_model)
+
+  poly_string <- paste0(
+    fmt_coef(coefs[1]),
+    " + ", fmt_coef(coefs[2]), " * ", score_col,
+    " + ", fmt_coef(coefs[3]), " * ", score_col, "^2"
+  )
+
+  cat("\n==============================\n")
+  cat("Model:", out_name, "(score =", score_col, ")\n")
+  cat("Final polynomial (full data):\n", poly_string, "\n")
+
+  final_name <- paste0(out_name, "_Final")
+  df[[final_name]] <- as.numeric(predict(final_model, newdata = df))
+
+  list(
+    df = df,
+    final_model = final_model,
+    polynomial_text = poly_string,
+    loocv_col = loocv_name,
+    final_col = final_name
+  )
+}
+
+# ============================================================
+# Fit all models (your original list)
+# ============================================================
+
+model_specs <- list(
+  BSLFavg   = list(score_col = "LowestA"),
+  BSHFavg   = list(score_col = "HighestA"),
+  ABSFavg   = list(score_col = "AverageA"),
+  LeftFavg  = list(score_col = "OssificationAL"),
+  RightFavg = list(score_col = "OssificationAR")
+)
+
+for (m in names(model_specs)) {
+
+  sc <- model_specs[[m]]$score_col
+
+  res <- fit_poly_loocv_for_score(
+    df        = PolynomialRegrF,
+    score_col = sc,
+    out_name  = m,
+    degree    = 2L
+  )
+
+  PolynomialRegrF <- res$df
+
+  assign(paste0("final_model_", m), res$final_model, envir = .GlobalEnv)
+  assign(paste0("poly_text_",  m), res$polynomial_text, envir = .GlobalEnv)
+}
+
+# ============================================================
+# EXPORT predictions (Final + LOOCV) to Excel
+# ============================================================
+
+out_path <- "C:/Users/ehanninger/OneDrive - Massey University/Desktop/Evis PhD/Chapters/Chapter 4 Bone age/Statistical analysis/bone aging/Without_outlier/EstimatedAges/EstimatedAgeFemales.xlsx"
+
+new_cols <- c(
+  "ID", "Age",
+  "BSLFavg_Final", "BSLFavg_LOOCV",
+  "BSHFavg_Final", "BSHFavg_LOOCV",
+  "ABSFavg_Final", "ABSFavg_LOOCV",
+  "LeftFavg_Final", "LeftFavg_LOOCV",
+  "RightFavg_Final", "RightFavg_LOOCV"
+)
+
+new_df <- PolynomialRegrF %>%
+  dplyr::select(dplyr::any_of(new_cols))
+
+dir.create(dirname(out_path), recursive = TRUE, showWarnings = FALSE)
+
+if (file.exists(out_path)) {
+  old_df <- readxl::read_xlsx(out_path)
+  export_df <- old_df %>% dplyr::left_join(new_df, by = "ID")
+} else {
+  export_df <- new_df
+}
+
+writexl::write_xlsx(export_df, path = out_path)
+
+cat("\nSaved Female estimates (Final + LOOCV) to:\n",
+    normalizePath(out_path, winslash = "/"), "\n")
+
+# ============================================================
+# METRICS for LOOCV predictions (what you asked for)
+# ============================================================
+
+compute_metrics_loocv <- function(df, pred_col) {
+
+  if (!(pred_col %in% names(df))) stop("Missing column: ", pred_col)
+
+  ok <- complete.cases(df$Age, df[[pred_col]])
+  x  <- df$Age[ok]
+  y  <- df[[pred_col]][ok]
+
+  abs_err <- abs(x - y)
+
+  rho <- suppressWarnings(cor(x, y, method = "spearman", use = "complete.obs"))
+  lm_fit <- lm(y ~ x)
+  lm_sum <- summary(lm_fit)
+
+  list(
+    N = length(x),
+    MeanAbsError = mean(abs_err),
+    MedianAbsError_MAE = median(abs_err),
+    SDAbsError = sd(abs_err),
+    Spearman_rho = rho,
+    Intercept = unname(coef(lm_fit)[1]),
+    Slope = unname(coef(lm_fit)[2]),
+    R2 = unname(lm_sum$r.squared),
+    N_AE_gt_6 = sum(abs_err > 6),
+    N_AE_gt_10 = sum(abs_err > 10),
+    MaxAbsError = max(abs_err)
+  )
+}
+
+loocv_models <- c("BSLFavg_LOOCV", "BSHFavg_LOOCV", "ABSFavg_LOOCV", "LeftFavg_LOOCV", "RightFavg_LOOCV")
+
+metrics_table <- bind_rows(lapply(loocv_models, function(m) {
+  met <- compute_metrics_loocv(PolynomialRegrF, m)
+  tibble(
+    Model = m,
+    N = met$N,
+    MeanAbsError = met$MeanAbsError,
+    MedianAbsError_MAE = met$MedianAbsError_MAE,
+    SDAbsError = met$SDAbsError,
+    Spearman_rho = met$Spearman_rho,
+    N_AE_gt_6 = met$N_AE_gt_6,
+    N_AE_gt_10 = met$N_AE_gt_10,
+    MaxAbsError = met$MaxAbsError,
+    Intercept = met$Intercept,
+    Slope = met$Slope,
+    R2 = met$R2
+  )
+}))
+
+print(metrics_table)
+
+writexl::write_xlsx(
+  metrics_table,
+  "C:/Users/ehanninger/OneDrive - Massey University/Desktop/Evis PhD/Chapters/Chapter 4 Bone age/Statistical analysis/bone aging/Without_outlier/Model_metrics_F_avg_LOOCV.xlsx"
+)
+
+# ============================================================
+# PLOTS (panel style) using LOOCV predictions
+# ============================================================
+
+plot_dir_gg <- "C:/Users/ehanninger/OneDrive - Massey University/Desktop/Evis PhD/Chapters/Chapter 4 Bone age/Statistical analysis/bone aging/Without_outlier/Plots_Females_avg_LOOCV"
+dir.create(plot_dir_gg, recursive = TRUE, showWarnings = FALSE)
+
+plot_model_panel <- function(df, pred_col, metrics, line1_label) {
+
+  ok <- complete.cases(df$Age, df[[pred_col]])
+  df_plot <- df[ok, ]
+
+  line2_expr <- bquote(
+    italic(n) == .(metrics$N) * ",  " *
+      "MAE = " * .(sprintf("%.2f", metrics$MedianAbsError_MAE)) * ",  " *
+      italic(rho) * " = " * .(sprintf("%.2f", metrics$Spearman_rho))
+  )
+  line2 <- deparse1(line2_expr)
+
+  p <- ggplot(df_plot, aes(x = Age, y = .data[[pred_col]])) +
+    geom_point(shape = 1, size = 2.2, stroke = 0.9, color = "black") +
+    geom_abline(slope = 1, intercept = 0, linetype = "dashed") +
+    geom_smooth(method = "lm", se = FALSE, size = 1.1, color = "green") +
+    annotate("text", x = 2, y = 33.5, hjust = 0, vjust = 1,
+             label = line1_label, size = 4.3) +
+    annotate("text", x = 2, y = 31.8, hjust = 0, vjust = 1,
+             label = line2, parse = TRUE, size = 4.3) +
+    labs(x = "dental age", y = "predicted age") +
+    coord_fixed(xlim = c(0, 35), ylim = c(0, 35), ratio = 1) +
+    theme_classic(base_size = 14)
+
+  png_file <- file.path(plot_dir_gg, paste0("Plot_F_", pred_col, "_panel.png"))
+  ggsave(filename = png_file, plot = p, width = 5, height = 5, dpi = 300)
+  cat("Saved ggplot panel for", pred_col, "to:", normalizePath(png_file, winslash = "/"), "\n")
+}
+
+line1_labels <- c(
+  BSLFavg   = "Females",
+  BSHFavg   = "Females",
+  ABSFavg   = "Females",
+  LeftFavg  = "Females",
+  RightFavg = "Females"
+)
+
+# plot each LOOCV model
+for (i in seq_along(loocv_models)) {
+  m <- loocv_models[i]
+  base_name <- sub("_LOOCV$", "", m)
+  met <- compute_metrics_loocv(PolynomialRegrF, m)
+  plot_model_panel(PolynomialRegrF, m, met, line1_labels[[base_name]])
+}
+
+## ============================================================
+## FULL MODEL COMPARISON TABLE (LOOCV)
+## (same wide format as your original script)
+## ============================================================
+
+# helper: RMSE from LOOCV predictions
+rmse_from_preds <- function(truth, pred) {
+  ok <- complete.cases(truth, pred)
+  sqrt(mean((truth[ok] - pred[ok])^2))
+}
+
+# helper: metrics from LOOCV column
+metrics_from_loocv_col <- function(df, pred_col) {
+
+  ok <- complete.cases(df$Age, df[[pred_col]])
+  x  <- df$Age[ok]
+  y  <- df[[pred_col]][ok]
+
+  abs_err <- abs(x - y)
+
+  # required summary stats
+  mean_ae   <- mean(abs_err)
+  median_ae <- median(abs_err)      # your MAE in text
+  sd_ae     <- sd(abs_err)
+
+  # Spearman rho (as per your methods text)
+  rho <- suppressWarnings(cor(x, y, method = "spearman", use = "complete.obs"))
+
+  # linear regression: Predicted ~ Age
+  lm_fit <- lm(y ~ x)
+  lm_sum <- summary(lm_fit)
+
+  list(
+    N = length(x),
+    sd_ae = sd_ae,
+    mean_ae = mean_ae,
+    median_ae = median_ae,
+    cor = rho,  # Spearman rho
+    rmse = rmse_from_preds(x, y),
+    n_gt6 = sum(abs_err > 6),
+    n_gt10 = sum(abs_err > 10),
+    max_ae = max(abs_err),
+    intercept = unname(coef(lm_fit)[1]),
+    slope = unname(coef(lm_fit)[2]),
+    r_squared = unname(lm_sum$r.squared)
+  )
+}
+
+# your LOOCV model columns
+model_base  <- c("BSLFavg", "BSHFavg", "ABSFavg", "LeftFavg", "RightFavg")
+model_loocv <- paste0(model_base, "_LOOCV")
+
+# compute metrics for each model
+metrics_list <- list()
+for (i in seq_along(model_loocv)) {
+  m <- model_loocv[i]
+  metrics_list[[m]] <- metrics_from_loocv_col(PolynomialRegrF, m)
+}
+
+# Build comparison table EXACTLY like your original style
+model_comparison <- data.frame(
+  Metric = c("Standard Deviation of Absolute Error",
+             "Mean Absolute Error",
+             "Median Absolute Error (MAE)",
+             "Correlation with Measured Age (Spearman rho)",
+             "Test RMSE (LOOCV)",
+             "N samples with |AE| > 6 years",
+             "N samples with |AE| > 10 years",
+             "Maximum Absolute Error",
+             "Regression intercept",
+             "Regression slope",
+             "Regression R-squared"),
+  check.names = FALSE
+)
+
+append_col <- function(df, model_name, metrics) {
+  df[[model_name]] <- c(
+    metrics$sd_ae,
+    metrics$mean_ae,
+    metrics$median_ae,
+    metrics$cor,
+    metrics$rmse,
+    metrics$n_gt6,
+    metrics$n_gt10,
+    metrics$max_ae,
+    metrics$intercept,
+    metrics$slope,
+    metrics$r_squared
+  )
+  df
+}
+
+for (m in model_loocv) {
+  model_comparison <- append_col(model_comparison, m, metrics_list[[m]])
+}
+
+print(model_comparison)
+
+# Save comparison table to Excel (same idea as your original)
+writexl::write_xlsx(
+  model_comparison,
+  "C:/Users/ehanninger/OneDrive - Massey University/Desktop/Evis PhD/Chapters/Chapter 4 Bone age/Statistical analysis/bone aging/Without_outlier/Model_comparison_F_avg_score_with_regression_LOOCV.xlsx"
+)
+
+
+
+```
+
+### **d) Combined score, max F**
+
+```{r polynomial regression F comb max}
+
+
+set.seed(42)
+
+library(dplyr)
+library(tibble)
+library(ggplot2)
+library(readxl)
+library(writexl)
+
+# ============================================================
+# CHECKS
+# ============================================================
+
+stopifnot(exists("PolynomialRegrF"))
+stopifnot(all(c("ID", "Age") %in% names(PolynomialRegrF)))
+
+fmt_coef <- function(x) formatC(x, digits = 6, format = "fg")
+
+# ============================================================
+# LOOCV polynomial fitter (degree 2)
+# - creates: <out_name>_Final  (full-data fit predictions)
+# - creates: <out_name>_LOOCV  (leave-one-out predictions)
+# - prints polynomial equation from full-data fit
+# ============================================================
+
+fit_poly_loocv_for_score <- function(df, score_col, out_name, degree = 2L) {
+
+  stopifnot(score_col %in% names(df))
+  stopifnot(all(c("ID", "Age") %in% names(df)))
+
+  n <- nrow(df)
+  loocv_pred <- rep(NA_real_, n)
+
+  form <- as.formula(paste0("Age ~ poly(", score_col, ", ", degree, ", raw = TRUE)"))
+
+  # ---- LOOCV loop ----
+  for (i in seq_len(n)) {
+
+    train_data <- df[-i, , drop = FALSE]
+    test_data  <- df[i,  , drop = FALSE]
+
+    # if predictor is NA for the left-out sample, prediction remains NA
+    if (is.na(test_data[[score_col]]) || is.na(test_data$Age)) {
+      loocv_pred[i] <- NA_real_
+      next
+    }
+
+    mod <- lm(form, data = train_data)
+    loocv_pred[i] <- as.numeric(predict(mod, newdata = test_data))
+  }
+
+  # store LOOCV predictions
+  loocv_name <- paste0(out_name, "_LOOCV")
+  df[[loocv_name]] <- loocv_pred
+
+  # final model on full data (equation + final preds)
+  final_model <- lm(form, data = df)
+  coefs <- coef(final_model)
+
+  poly_string <- paste0(
+    fmt_coef(coefs[1]),
+    " + ", fmt_coef(coefs[2]), " * ", score_col,
+    " + ", fmt_coef(coefs[3]), " * ", score_col, "^2"
+  )
+
+  cat("\n==============================\n")
+  cat("Model:", out_name, "(score =", score_col, ")\n")
+  cat("Final polynomial (full data):\n", poly_string, "\n")
+
+  final_name <- paste0(out_name, "_Final")
+  df[[final_name]] <- as.numeric(predict(final_model, newdata = df))
+
+  list(
+    df = df,
+    final_model = final_model,
+    polynomial_text = poly_string,
+    loocv_col = loocv_name,
+    final_col = final_name
+  )
+}
+
+# ============================================================
+# Fit all models (your original list)
+# ============================================================
+
+model_specs <- list(
+  BSLFmax   = list(score_col = "Lowest"),
+  BSHFmax   = list(score_col = "Highest"),
+  ABSFmax   = list(score_col = "Average"),
+  LeftFmax  = list(score_col = "OssificationL"),
+  RightFmax = list(score_col = "OssificationR")
+)
+
+for (m in names(model_specs)) {
+
+  sc <- model_specs[[m]]$score_col
+
+  res <- fit_poly_loocv_for_score(
+    df        = PolynomialRegrF,
+    score_col = sc,
+    out_name  = m,
+    degree    = 2L
+  )
+
+  PolynomialRegrF <- res$df
+
+  assign(paste0("final_model_", m), res$final_model, envir = .GlobalEnv)
+  assign(paste0("poly_text_",  m), res$polynomial_text, envir = .GlobalEnv)
+}
+
+# ============================================================
+# EXPORT predictions (Final + LOOCV) to Excel
+# ============================================================
+
+out_path <- "C:/Users/ehanninger/OneDrive - Massey University/Desktop/Evis PhD/Chapters/Chapter 4 Bone age/Statistical analysis/bone aging/Without_outlier/EstimatedAges/EstimatedAgeFemales.xlsx"
+
+new_cols <- c(
+  "ID",
+  "BSLFmax_Final", "BSLFmax_LOOCV",
+  "BSHFmax_Final", "BSHFmax_LOOCV",
+  "ABSFmax_Final", "ABSFmax_LOOCV",
+  "LeftFmax_Final", "LeftFmax_LOOCV",
+  "RightFmax_Final", "RightFmax_LOOCV"
+)
+
+new_df <- PolynomialRegrF %>%
+  dplyr::select(dplyr::any_of(new_cols))
+
+dir.create(dirname(out_path), recursive = TRUE, showWarnings = FALSE)
+
+if (file.exists(out_path)) {
+  old_df <- readxl::read_xlsx(out_path)
+  export_df <- old_df %>% dplyr::left_join(new_df, by = "ID")
+} else {
+  export_df <- new_df
+}
+
+writexl::write_xlsx(export_df, path = out_path)
+
+cat("\nSaved Female estimates (Final + LOOCV) to:\n",
+    normalizePath(out_path, winslash = "/"), "\n")
+
+# ============================================================
+# METRICS for LOOCV predictions (what you asked for)
+# ============================================================
+
+compute_metrics_loocv <- function(df, pred_col) {
+
+  if (!(pred_col %in% names(df))) stop("Missing column: ", pred_col)
+
+  ok <- complete.cases(df$Age, df[[pred_col]])
+  x  <- df$Age[ok]
+  y  <- df[[pred_col]][ok]
+
+  abs_err <- abs(x - y)
+
+  rho <- suppressWarnings(cor(x, y, method = "spearman", use = "complete.obs"))
+  lm_fit <- lm(y ~ x)
+  lm_sum <- summary(lm_fit)
+
+  list(
+    N = length(x),
+    MeanAbsError = mean(abs_err),
+    MedianAbsError_MAE = median(abs_err),
+    SDAbsError = sd(abs_err),
+    Spearman_rho = rho,
+    Intercept = unname(coef(lm_fit)[1]),
+    Slope = unname(coef(lm_fit)[2]),
+    R2 = unname(lm_sum$r.squared),
+    N_AE_gt_6 = sum(abs_err > 6),
+    N_AE_gt_10 = sum(abs_err > 10),
+    MaxAbsError = max(abs_err)
+  )
+}
+
+loocv_models <- c("BSLFmax_LOOCV", "BSHFmax_LOOCV", "ABSFmax_LOOCV", "LeftFmax_LOOCV", "RightFmax_LOOCV")
+
+metrics_table <- bind_rows(lapply(loocv_models, function(m) {
+  met <- compute_metrics_loocv(PolynomialRegrF, m)
+  tibble(
+    Model = m,
+    N = met$N,
+    MeanAbsError = met$MeanAbsError,
+    MedianAbsError_MAE = met$MedianAbsError_MAE,
+    SDAbsError = met$SDAbsError,
+    Spearman_rho = met$Spearman_rho,
+    N_AE_gt_6 = met$N_AE_gt_6,
+    N_AE_gt_10 = met$N_AE_gt_10,
+    MaxAbsError = met$MaxAbsError,
+    Intercept = met$Intercept,
+    Slope = met$Slope,
+    R2 = met$R2
+  )
+}))
+
+print(metrics_table)
+
+writexl::write_xlsx(
+  metrics_table,
+  "C:/Users/ehanninger/OneDrive - Massey University/Desktop/Evis PhD/Chapters/Chapter 4 Bone age/Statistical analysis/bone aging/Without_outlier//Model_metrics_F_max_LOOCV.xlsx"
+)
+
+# ============================================================
+# PLOTS (panel style) using LOOCV predictions
+# ============================================================
+
+plot_dir_gg <- "C:/Users/ehanninger/OneDrive - Massey University/Desktop/Evis PhD/Chapters/Chapter 4 Bone age/Statistical analysis/bone aging/Without_outlier//Plots_Females_max_LOOCV"
+dir.create(plot_dir_gg, recursive = TRUE, showWarnings = FALSE)
+
+plot_model_panel <- function(df, pred_col, metrics, line1_label) {
+
+  ok <- complete.cases(df$Age, df[[pred_col]])
+  df_plot <- df[ok, ]
+
+  line2_expr <- bquote(
+    italic(n) == .(metrics$N) * ",  " *
+      "MAE = " * .(sprintf("%.2f", metrics$MedianAbsError_MAE)) * ",  " *
+      italic(rho) * " = " * .(sprintf("%.2f", metrics$Spearman_rho))
+  )
+  line2 <- deparse1(line2_expr)
+
+  p <- ggplot(df_plot, aes(x = Age, y = .data[[pred_col]])) +
+    geom_point(shape = 1, size = 2.2, stroke = 0.9, color = "black") +
+    geom_abline(slope = 1, intercept = 0, linetype = "dashed") +
+    geom_smooth(method = "lm", se = FALSE, size = 1.1, color = "green") +
+    annotate("text", x = 2, y = 33.5, hjust = 0, vjust = 1,
+             label = line1_label, size = 4.3) +
+    annotate("text", x = 2, y = 31.8, hjust = 0, vjust = 1,
+             label = line2, parse = TRUE, size = 4.3) +
+    labs(x = "dental age", y = "predicted age") +
+    coord_fixed(xlim = c(0, 35), ylim = c(0, 35), ratio = 1) +
+    theme_classic(base_size = 14)
+
+  png_file <- file.path(plot_dir_gg, paste0("Plot_F_", pred_col, "_panel.png"))
+  ggsave(filename = png_file, plot = p, width = 5, height = 5, dpi = 300)
+  cat("Saved ggplot panel for", pred_col, "to:", normalizePath(png_file, winslash = "/"), "\n")
+}
+
+line1_labels <- c(
+  BSLFmax   = "Females",
+  BSHFmax   = "Females",
+  ABSFmax   = "Females",
+  LeftFmax  = "Females",
+  RightFmax = "Females"
+)
+
+# plot each LOOCV model
+for (i in seq_along(loocv_models)) {
+  m <- loocv_models[i]
+  base_name <- sub("_LOOCV$", "", m)
+  met <- compute_metrics_loocv(PolynomialRegrF, m)
+  plot_model_panel(PolynomialRegrF, m, met, line1_labels[[base_name]])
+}
+
+## ============================================================
+## FULL MODEL COMPARISON TABLE (LOOCV)
+## (same wide format as your original script)
+## ============================================================
+
+# helper: RMSE from LOOCV predictions
+rmse_from_preds <- function(truth, pred) {
+  ok <- complete.cases(truth, pred)
+  sqrt(mean((truth[ok] - pred[ok])^2))
+}
+
+# helper: metrics from LOOCV column
+metrics_from_loocv_col <- function(df, pred_col) {
+
+  ok <- complete.cases(df$Age, df[[pred_col]])
+  x  <- df$Age[ok]
+  y  <- df[[pred_col]][ok]
+
+  abs_err <- abs(x - y)
+
+  # required summary stats
+  mean_ae   <- mean(abs_err)
+  median_ae <- median(abs_err)      # your MAE in text
+  sd_ae     <- sd(abs_err)
+
+  # Spearman rho (as per your methods text)
+  rho <- suppressWarnings(cor(x, y, method = "spearman", use = "complete.obs"))
+
+  # linear regression: Predicted ~ Age
+  lm_fit <- lm(y ~ x)
+  lm_sum <- summary(lm_fit)
+
+  list(
+    N = length(x),
+    sd_ae = sd_ae,
+    mean_ae = mean_ae,
+    median_ae = median_ae,
+    cor = rho,  # Spearman rho
+    rmse = rmse_from_preds(x, y),
+    n_gt6 = sum(abs_err > 6),
+    n_gt10 = sum(abs_err > 10),
+    max_ae = max(abs_err),
+    intercept = unname(coef(lm_fit)[1]),
+    slope = unname(coef(lm_fit)[2]),
+    r_squared = unname(lm_sum$r.squared)
+  )
+}
+
+# your LOOCV model columns
+model_base  <- c("BSLFmax", "BSHFmax", "ABSFmax", "LeftFmax", "RightFmax")
+model_loocv <- paste0(model_base, "_LOOCV")
+
+# compute metrics for each model
+metrics_list <- list()
+for (i in seq_along(model_loocv)) {
+  m <- model_loocv[i]
+  metrics_list[[m]] <- metrics_from_loocv_col(PolynomialRegrF, m)
+}
+
+# Build comparison table EXACTLY like your original style
+model_comparison <- data.frame(
+  Metric = c("Standard Deviation of Absolute Error",
+             "Mean Absolute Error",
+             "Median Absolute Error (MAE)",
+             "Correlation with Measured Age (Spearman rho)",
+             "Test RMSE (LOOCV)",
+             "N samples with |AE| > 6 years",
+             "N samples with |AE| > 10 years",
+             "Maximum Absolute Error",
+             "Regression intercept",
+             "Regression slope",
+             "Regression R-squared"),
+  check.names = FALSE
+)
+
+append_col <- function(df, model_name, metrics) {
+  df[[model_name]] <- c(
+    metrics$sd_ae,
+    metrics$mean_ae,
+    metrics$median_ae,
+    metrics$cor,
+    metrics$rmse,
+    metrics$n_gt6,
+    metrics$n_gt10,
+    metrics$max_ae,
+    metrics$intercept,
+    metrics$slope,
+    metrics$r_squared
+  )
+  df
+}
+
+for (m in model_loocv) {
+  model_comparison <- append_col(model_comparison, m, metrics_list[[m]])
+}
+
+print(model_comparison)
+
+# Save comparison table to Excel (same idea as your original)
+writexl::write_xlsx(
+  model_comparison,
+  "C:/Users/ehanninger/OneDrive - Massey University/Desktop/Evis PhD/Chapters/Chapter 4 Bone age/Statistical analysis/bone aging/Without_outlier//Model_comparison_F_max_score_with_regression_LOOCV.xlsx"
+)
+
+
+```
+
+### **e) Combined score, min F**
+
+```{r polynomial regression F comb score min}
+
+
+set.seed(42)
+
+library(dplyr)
+library(tibble)
+library(ggplot2)
+library(readxl)
+library(writexl)
+
+# ============================================================
+# CHECKS
+# ============================================================
+
+stopifnot(exists("PolynomialRegrF"))
+stopifnot(all(c("ID", "Age") %in% names(PolynomialRegrF)))
+
+fmt_coef <- function(x) formatC(x, digits = 6, format = "fg")
+
+# ============================================================
+# LOOCV polynomial fitter (degree 2)
+# - creates: <out_name>_Final  (full-data fit predictions)
+# - creates: <out_name>_LOOCV  (leave-one-out predictions)
+# - prints polynomial equation from full-data fit
+# ============================================================
+
+fit_poly_loocv_for_score <- function(df, score_col, out_name, degree = 2L) {
+
+  stopifnot(score_col %in% names(df))
+  stopifnot(all(c("ID", "Age") %in% names(df)))
+
+  n <- nrow(df)
+  loocv_pred <- rep(NA_real_, n)
+
+  form <- as.formula(paste0("Age ~ poly(", score_col, ", ", degree, ", raw = TRUE)"))
+
+  # ---- LOOCV loop ----
+  for (i in seq_len(n)) {
+
+    train_data <- df[-i, , drop = FALSE]
+    test_data  <- df[i,  , drop = FALSE]
+
+    # if predictor is NA for the left-out sample, prediction remains NA
+    if (is.na(test_data[[score_col]]) || is.na(test_data$Age)) {
+      loocv_pred[i] <- NA_real_
+      next
+    }
+
+    mod <- lm(form, data = train_data)
+    loocv_pred[i] <- as.numeric(predict(mod, newdata = test_data))
+  }
+
+  # store LOOCV predictions
+  loocv_name <- paste0(out_name, "_LOOCV")
+  df[[loocv_name]] <- loocv_pred
+
+  # final model on full data (equation + final preds)
+  final_model <- lm(form, data = df)
+  coefs <- coef(final_model)
+
+  poly_string <- paste0(
+    fmt_coef(coefs[1]),
+    " + ", fmt_coef(coefs[2]), " * ", score_col,
+    " + ", fmt_coef(coefs[3]), " * ", score_col, "^2"
+  )
+
+  cat("\n==============================\n")
+  cat("Model:", out_name, "(score =", score_col, ")\n")
+  cat("Final polynomial (full data):\n", poly_string, "\n")
+
+  final_name <- paste0(out_name, "_Final")
+  df[[final_name]] <- as.numeric(predict(final_model, newdata = df))
+
+  list(
+    df = df,
+    final_model = final_model,
+    polynomial_text = poly_string,
+    loocv_col = loocv_name,
+    final_col = final_name
+  )
+}
+
+# ============================================================
+# Fit all models (your original list)
+# ============================================================
+
+model_specs <- list(
+  BSLFmin   = list(score_col = "LowestM"),
+  BSHFmin   = list(score_col = "HighestM"),
+  ABSFmin   = list(score_col = "AverageM"),
+  LeftFmin  = list(score_col = "OssificationML"),
+  RightFmin = list(score_col = "OssificationMR")
+)
+
+for (m in names(model_specs)) {
+
+  sc <- model_specs[[m]]$score_col
+
+  res <- fit_poly_loocv_for_score(
+    df        = PolynomialRegrF,
+    score_col = sc,
+    out_name  = m,
+    degree    = 2L
+  )
+
+  PolynomialRegrF <- res$df
+
+  assign(paste0("final_model_", m), res$final_model, envir = .GlobalEnv)
+  assign(paste0("poly_text_",  m), res$polynomial_text, envir = .GlobalEnv)
+}
+
+# ============================================================
+# EXPORT predictions (Final + LOOCV) to Excel
+# ============================================================
+
+out_path <- "C:/Users/ehanninger/OneDrive - Massey University/Desktop/Evis PhD/Chapters/Chapter 4 Bone age/Statistical analysis/bone aging/Without_outlier/EstimatedAges/EstimatedAgeFemales.xlsx"
+
+new_cols <- c(
+  "ID",
+  "BSLFmin_Final", "BSLFmin_LOOCV",
+  "BSHFmin_Final", "BSHFmin_LOOCV",
+  "ABSFmin_Final", "ABSFmin_LOOCV",
+  "LeftFmin_Final", "LeftFmin_LOOCV",
+  "RightFmin_Final", "RightFmin_LOOCV"
+)
+
+new_df <- PolynomialRegrF %>%
+  dplyr::select(dplyr::any_of(new_cols))
+
+dir.create(dirname(out_path), recursive = TRUE, showWarnings = FALSE)
+
+if (file.exists(out_path)) {
+  old_df <- readxl::read_xlsx(out_path)
+  export_df <- old_df %>% dplyr::left_join(new_df, by = "ID")
+} else {
+  export_df <- new_df
+}
+
+writexl::write_xlsx(export_df, path = out_path)
+
+cat("\nSaved Female estimates (Final + LOOCV) to:\n",
+    normalizePath(out_path, winslash = "/"), "\n")
+
+# ============================================================
+# METRICS for LOOCV predictions (what you asked for)
+# ============================================================
+
+compute_metrics_loocv <- function(df, pred_col) {
+
+  if (!(pred_col %in% names(df))) stop("Missing column: ", pred_col)
+
+  ok <- complete.cases(df$Age, df[[pred_col]])
+  x  <- df$Age[ok]
+  y  <- df[[pred_col]][ok]
+
+  abs_err <- abs(x - y)
+
+  rho <- suppressWarnings(cor(x, y, method = "spearman", use = "complete.obs"))
+  lm_fit <- lm(y ~ x)
+  lm_sum <- summary(lm_fit)
+
+  list(
+    N = length(x),
+    MeanAbsError = mean(abs_err),
+    MedianAbsError_MAE = median(abs_err),
+    SDAbsError = sd(abs_err),
+    Spearman_rho = rho,
+    Intercept = unname(coef(lm_fit)[1]),
+    Slope = unname(coef(lm_fit)[2]),
+    R2 = unname(lm_sum$r.squared),
+    N_AE_gt_6 = sum(abs_err > 6),
+    N_AE_gt_10 = sum(abs_err > 10),
+    MaxAbsError = max(abs_err)
+  )
+}
+
+loocv_models <- c("BSLFmin_LOOCV", "BSHFmin_LOOCV", "ABSFmin_LOOCV", "LeftFmin_LOOCV", "RightFmin_LOOCV")
+
+metrics_table <- bind_rows(lapply(loocv_models, function(m) {
+  met <- compute_metrics_loocv(PolynomialRegrF, m)
+  tibble(
+    Model = m,
+    N = met$N,
+    MeanAbsError = met$MeanAbsError,
+    MedianAbsError_MAE = met$MedianAbsError_MAE,
+    SDAbsError = met$SDAbsError,
+    Spearman_rho = met$Spearman_rho,
+    N_AE_gt_6 = met$N_AE_gt_6,
+    N_AE_gt_10 = met$N_AE_gt_10,
+    MaxAbsError = met$MaxAbsError,
+    Intercept = met$Intercept,
+    Slope = met$Slope,
+    R2 = met$R2
+  )
+}))
+
+print(metrics_table)
+
+writexl::write_xlsx(
+  metrics_table,
+  "C:/Users/ehanninger/OneDrive - Massey University/Desktop/Evis PhD/Chapters/Chapter 4 Bone age/Statistical analysis/bone aging/Without_outlier/Model_metrics_F_min_LOOCV.xlsx"
+)
+
+# ============================================================
+# PLOTS (panel style) using LOOCV predictions
+# ============================================================
+
+plot_dir_gg <- "C:/Users/ehanninger/OneDrive - Massey University/Desktop/Evis PhD/Chapters/Chapter 4 Bone age/Statistical analysis/bone aging/Without_outlier/Plots_Females_min_LOOCV"
+dir.create(plot_dir_gg, recursive = TRUE, showWarnings = FALSE)
+
+plot_model_panel <- function(df, pred_col, metrics, line1_label) {
+
+  ok <- complete.cases(df$Age, df[[pred_col]])
+  df_plot <- df[ok, ]
+
+  line2_expr <- bquote(
+    italic(n) == .(metrics$N) * ",  " *
+      "MAE = " * .(sprintf("%.2f", metrics$MedianAbsError_MAE)) * ",  " *
+      italic(rho) * " = " * .(sprintf("%.2f", metrics$Spearman_rho))
+  )
+  line2 <- deparse1(line2_expr)
+
+  p <- ggplot(df_plot, aes(x = Age, y = .data[[pred_col]])) +
+    geom_point(shape = 1, size = 2.2, stroke = 0.9, color = "black") +
+    geom_abline(slope = 1, intercept = 0, linetype = "dashed") +
+    geom_smooth(method = "lm", se = FALSE, size = 1.1, color = "green") +
+    annotate("text", x = 2, y = 33.5, hjust = 0, vjust = 1,
+             label = line1_label, size = 4.3) +
+    annotate("text", x = 2, y = 31.8, hjust = 0, vjust = 1,
+             label = line2, parse = TRUE, size = 4.3) +
+    labs(x = "dental age", y = "predicted age") +
+    coord_fixed(xlim = c(0, 35), ylim = c(0, 35), ratio = 1) +
+    theme_classic(base_size = 14)
+
+  png_file <- file.path(plot_dir_gg, paste0("Plot_F_", pred_col, "_panel.png"))
+  ggsave(filename = png_file, plot = p, width = 5, height = 5, dpi = 300)
+  cat("Saved ggplot panel for", pred_col, "to:", normalizePath(png_file, winslash = "/"), "\n")
+}
+
+line1_labels <- c(
+  BSLFmin   = "Females",
+  BSHFmin   = "Females",
+  ABSFmin   = "Females",
+  LeftFmin  = "Females",
+  RightFmin = "Females"
+)
+
+# plot each LOOCV model
+for (i in seq_along(loocv_models)) {
+  m <- loocv_models[i]
+  base_name <- sub("_LOOCV$", "", m)
+  met <- compute_metrics_loocv(PolynomialRegrF, m)
+  plot_model_panel(PolynomialRegrF, m, met, line1_labels[[base_name]])
+}
+
+## ============================================================
+## FULL MODEL COMPARISON TABLE (LOOCV)
+## (same wide format as your original script)
+## ============================================================
+
+# helper: RMSE from LOOCV predictions
+rmse_from_preds <- function(truth, pred) {
+  ok <- complete.cases(truth, pred)
+  sqrt(mean((truth[ok] - pred[ok])^2))
+}
+
+# helper: metrics from LOOCV column
+metrics_from_loocv_col <- function(df, pred_col) {
+
+  ok <- complete.cases(df$Age, df[[pred_col]])
+  x  <- df$Age[ok]
+  y  <- df[[pred_col]][ok]
+
+  abs_err <- abs(x - y)
+
+  # required summary stats
+  mean_ae   <- mean(abs_err)
+  median_ae <- median(abs_err)      # your MAE in text
+  sd_ae     <- sd(abs_err)
+
+  # Spearman rho (as per your methods text)
+  rho <- suppressWarnings(cor(x, y, method = "spearman", use = "complete.obs"))
+
+  # linear regression: Predicted ~ Age
+  lm_fit <- lm(y ~ x)
+  lm_sum <- summary(lm_fit)
+
+  list(
+    N = length(x),
+    sd_ae = sd_ae,
+    mean_ae = mean_ae,
+    median_ae = median_ae,
+    cor = rho,  # Spearman rho
+    rmse = rmse_from_preds(x, y),
+    n_gt6 = sum(abs_err > 6),
+    n_gt10 = sum(abs_err > 10),
+    max_ae = max(abs_err),
+    intercept = unname(coef(lm_fit)[1]),
+    slope = unname(coef(lm_fit)[2]),
+    r_squared = unname(lm_sum$r.squared)
+  )
+}
+
+# your LOOCV model columns
+model_base  <- c("BSLFmin", "BSHFmin", "ABSFmin", "LeftFmin", "RightFmin")
+model_loocv <- paste0(model_base, "_LOOCV")
+
+# compute metrics for each model
+metrics_list <- list()
+for (i in seq_along(model_loocv)) {
+  m <- model_loocv[i]
+  metrics_list[[m]] <- metrics_from_loocv_col(PolynomialRegrF, m)
+}
+
+# Build comparison table EXACTLY like your original style
+model_comparison <- data.frame(
+  Metric = c("Standard Deviation of Absolute Error",
+             "Mean Absolute Error",
+             "Median Absolute Error (MAE)",
+             "Correlation with Measured Age (Spearman rho)",
+             "Test RMSE (LOOCV)",
+             "N samples with |AE| > 6 years",
+             "N samples with |AE| > 10 years",
+             "Maximum Absolute Error",
+             "Regression intercept",
+             "Regression slope",
+             "Regression R-squared"),
+  check.names = FALSE
+)
+
+append_col <- function(df, model_name, metrics) {
+  df[[model_name]] <- c(
+    metrics$sd_ae,
+    metrics$mean_ae,
+    metrics$median_ae,
+    metrics$cor,
+    metrics$rmse,
+    metrics$n_gt6,
+    metrics$n_gt10,
+    metrics$max_ae,
+    metrics$intercept,
+    metrics$slope,
+    metrics$r_squared
+  )
+  df
+}
+
+for (m in model_loocv) {
+  model_comparison <- append_col(model_comparison, m, metrics_list[[m]])
+}
+
+print(model_comparison)
+
+# Save comparison table to Excel (same idea as your original)
+writexl::write_xlsx(
+  model_comparison,
+  "C:/Users/ehanninger/OneDrive - Massey University/Desktop/Evis PhD/Chapters/Chapter 4 Bone age/Statistical analysis/bone aging/Without_outlier/Model_comparison_F_min_score_with_regression_LOOCV.xlsx"
+)
+
+
+```
+
+### **f) Individual scores F**
+
+```{r polynomial regression F individual scores}
+
+
+set.seed(42)
+
+library(dplyr)
+library(tibble)
+library(ggplot2)
+library(readxl)
+library(writexl)
+
+# ============================================================
+# CHECKS
+# ============================================================
+
+stopifnot(exists("PolynomialRegrF"))
+stopifnot(all(c("ID", "Age") %in% names(PolynomialRegrF)))
+
+fmt_coef <- function(x) formatC(x, digits = 6, format = "fg")
+
+# ============================================================
+# LOOCV polynomial fitter (degree 2)
+# - creates: <out_name>_Final  (full-data fit predictions)
+# - creates: <out_name>_LOOCV  (leave-one-out predictions)
+# - prints polynomial equation from full-data fit
+# ============================================================
+
+fit_poly_loocv_for_score <- function(df, score_col, out_name, degree = 2L) {
+
+  stopifnot(score_col %in% names(df))
+  stopifnot(all(c("ID", "Age") %in% names(df)))
+
+  n <- nrow(df)
+  loocv_pred <- rep(NA_real_, n)
+
+  form <- as.formula(paste0("Age ~ poly(", score_col, ", ", degree, ", raw = TRUE)"))
+
+  # ---- LOOCV loop ----
+  for (i in seq_len(n)) {
+
+    train_data <- df[-i, , drop = FALSE]
+    test_data  <- df[i,  , drop = FALSE]
+
+    # if predictor is NA for the left-out sample, prediction remains NA
+    if (is.na(test_data[[score_col]]) || is.na(test_data$Age)) {
+      loocv_pred[i] <- NA_real_
+      next
+    }
+
+    mod <- lm(form, data = train_data)
+    loocv_pred[i] <- as.numeric(predict(mod, newdata = test_data))
+  }
+
+  # store LOOCV predictions
+  loocv_name <- paste0(out_name, "_LOOCV")
+  df[[loocv_name]] <- loocv_pred
+
+  # final model on full data (equation + final preds)
+  final_model <- lm(form, data = df)
+  coefs <- coef(final_model)
+
+  poly_string <- paste0(
+    fmt_coef(coefs[1]),
+    " + ", fmt_coef(coefs[2]), " * ", score_col,
+    " + ", fmt_coef(coefs[3]), " * ", score_col, "^2"
+  )
+
+  cat("\n==============================\n")
+  cat("Model:", out_name, "(score =", score_col, ")\n")
+  cat("Final polynomial (full data):\n", poly_string, "\n")
+
+  final_name <- paste0(out_name, "_Final")
+  df[[final_name]] <- as.numeric(predict(final_model, newdata = df))
+
+  list(
+    df = df,
+    final_model = final_model,
+    polynomial_text = poly_string,
+    loocv_col = loocv_name,
+    final_col = final_name
+  )
+}
+
+# ============================================================
+# Fit all models (your original list)
+# ============================================================
+
+model_specs <- list(
+  BSLFind   = list(score_col = "LowestD"),
+  BSHFind   = list(score_col = "HighestD"),
+  ABSFind   = list(score_col = "AverageD"),
+  LeftFind  = list(score_col = "OssificationDL"),
+  RightFind = list(score_col = "OssificationDR")
+)
+
+for (m in names(model_specs)) {
+
+  sc <- model_specs[[m]]$score_col
+
+  res <- fit_poly_loocv_for_score(
+    df        = PolynomialRegrF,
+    score_col = sc,
+    out_name  = m,
+    degree    = 2L
+  )
+
+  PolynomialRegrF <- res$df
+
+  assign(paste0("final_model_", m), res$final_model, envir = .GlobalEnv)
+  assign(paste0("poly_text_",  m), res$polynomial_text, envir = .GlobalEnv)
+}
+
+# ============================================================
+# EXPORT predictions (Final + LOOCV) to Excel
+# ============================================================
+
+out_path <- "C:/Users/ehanninger/OneDrive - Massey University/Desktop/Evis PhD/Chapters/Chapter 4 Bone age/Statistical analysis/bone aging/Without_outlier/EstimatedAges/EstimatedAgeFemales.xlsx"
+
+new_cols <- c(
+  "ID",
+  "BSLFind_Final", "BSLFind_LOOCV",
+  "BSHFind_Final", "BSHFind_LOOCV",
+  "ABSFind_Final", "ABSFind_LOOCV",
+  "LeftFind_Final", "LeftFind_LOOCV",
+  "RightFind_Final", "RightFind_LOOCV"
+)
+
+new_df <- PolynomialRegrF %>%
+  dplyr::select(dplyr::any_of(new_cols))
+
+dir.create(dirname(out_path), recursive = TRUE, showWarnings = FALSE)
+
+if (file.exists(out_path)) {
+  old_df <- readxl::read_xlsx(out_path)
+  export_df <- old_df %>% dplyr::left_join(new_df, by = "ID")
+} else {
+  export_df <- new_df
+}
+
+writexl::write_xlsx(export_df, path = out_path)
+
+cat("\nSaved Female estimates (Final + LOOCV) to:\n",
+    normalizePath(out_path, winslash = "/"), "\n")
+
+# ============================================================
+# METRICS for LOOCV predictions (what you asked for)
+# ============================================================
+
+compute_metrics_loocv <- function(df, pred_col) {
+
+  if (!(pred_col %in% names(df))) stop("Missing column: ", pred_col)
+
+  ok <- complete.cases(df$Age, df[[pred_col]])
+  x  <- df$Age[ok]
+  y  <- df[[pred_col]][ok]
+
+  abs_err <- abs(x - y)
+
+  rho <- suppressWarnings(cor(x, y, method = "spearman", use = "complete.obs"))
+  lm_fit <- lm(y ~ x)
+  lm_sum <- summary(lm_fit)
+
+  list(
+    N = length(x),
+    MeanAbsError = mean(abs_err),
+    MedianAbsError_MAE = median(abs_err),
+    SDAbsError = sd(abs_err),
+    Spearman_rho = rho,
+    Intercept = unname(coef(lm_fit)[1]),
+    Slope = unname(coef(lm_fit)[2]),
+    R2 = unname(lm_sum$r.squared),
+    N_AE_gt_6 = sum(abs_err > 6),
+    N_AE_gt_10 = sum(abs_err > 10),
+    MaxAbsError = max(abs_err)
+  )
+}
+
+loocv_models <- c("BSLFind_LOOCV", "BSHFind_LOOCV", "ABSFind_LOOCV", "LeftFind_LOOCV", "RightFind_LOOCV")
+
+metrics_table <- bind_rows(lapply(loocv_models, function(m) {
+  met <- compute_metrics_loocv(PolynomialRegrF, m)
+  tibble(
+    Model = m,
+    N = met$N,
+    MeanAbsError = met$MeanAbsError,
+    MedianAbsError_MAE = met$MedianAbsError_MAE,
+    SDAbsError = met$SDAbsError,
+    Spearman_rho = met$Spearman_rho,
+    N_AE_gt_6 = met$N_AE_gt_6,
+    N_AE_gt_10 = met$N_AE_gt_10,
+    MaxAbsError = met$MaxAbsError,
+    Intercept = met$Intercept,
+    Slope = met$Slope,
+    R2 = met$R2
+  )
+}))
+
+print(metrics_table)
+
+writexl::write_xlsx(
+  metrics_table,
+  "C:/Users/ehanninger/OneDrive - Massey University/Desktop/Evis PhD/Chapters/Chapter 4 Bone age/Statistical analysis/bone aging/Without_outlier/Model_metrics_F_ind_LOOCV.xlsx"
+)
+
+# ============================================================
+# PLOTS (panel style) using LOOCV predictions
+# ============================================================
+
+plot_dir_gg <- "C:/Users/ehanninger/OneDrive - Massey University/Desktop/Evis PhD/Chapters/Chapter 4 Bone age/Statistical analysis/bone aging/Without_outlier/Plots_Females_ind_LOOCV"
+dir.create(plot_dir_gg, recursive = TRUE, showWarnings = FALSE)
+
+plot_model_panel <- function(df, pred_col, metrics, line1_label) {
+
+  ok <- complete.cases(df$Age, df[[pred_col]])
+  df_plot <- df[ok, ]
+
+  line2_expr <- bquote(
+    italic(n) == .(metrics$N) * ",  " *
+      "MAE = " * .(sprintf("%.2f", metrics$MedianAbsError_MAE)) * ",  " *
+      italic(rho) * " = " * .(sprintf("%.2f", metrics$Spearman_rho))
+  )
+  line2 <- deparse1(line2_expr)
+
+  p <- ggplot(df_plot, aes(x = Age, y = .data[[pred_col]])) +
+    geom_point(shape = 1, size = 2.2, stroke = 0.9, color = "black") +
+    geom_abline(slope = 1, intercept = 0, linetype = "dashed") +
+    geom_smooth(method = "lm", se = FALSE, size = 1.1, color = "green") +
+    annotate("text", x = 2, y = 33.5, hjust = 0, vjust = 1,
+             label = line1_label, size = 4.3) +
+    annotate("text", x = 2, y = 31.8, hjust = 0, vjust = 1,
+             label = line2, parse = TRUE, size = 4.3) +
+    labs(x = "dental age", y = "predicted age") +
+    coord_fixed(xlim = c(0, 35), ylim = c(0, 35), ratio = 1) +
+    theme_classic(base_size = 14)
+
+  png_file <- file.path(plot_dir_gg, paste0("Plot_F_", pred_col, "_panel.png"))
+  ggsave(filename = png_file, plot = p, width = 5, height = 5, dpi = 300)
+  cat("Saved ggplot panel for", pred_col, "to:", normalizePath(png_file, winslash = "/"), "\n")
+}
+
+line1_labels <- c(
+  BSLFind   = "Females",
+  BSHFind   = "Females",
+  ABSFind   = "Females",
+  LeftFind  = "Females",
+  RightFind = "Females"
+)
+
+# plot each LOOCV model
+for (i in seq_along(loocv_models)) {
+  m <- loocv_models[i]
+  base_name <- sub("_LOOCV$", "", m)
+  met <- compute_metrics_loocv(PolynomialRegrF, m)
+  plot_model_panel(PolynomialRegrF, m, met, line1_labels[[base_name]])
+}
+
+## ============================================================
+## FULL MODEL COMPARISON TABLE (LOOCV)
+## (same wide format as your original script)
+## ============================================================
+
+# helper: RMSE from LOOCV predictions
+rmse_from_preds <- function(truth, pred) {
+  ok <- complete.cases(truth, pred)
+  sqrt(mean((truth[ok] - pred[ok])^2))
+}
+
+# helper: metrics from LOOCV column
+metrics_from_loocv_col <- function(df, pred_col) {
+
+  ok <- complete.cases(df$Age, df[[pred_col]])
+  x  <- df$Age[ok]
+  y  <- df[[pred_col]][ok]
+
+  abs_err <- abs(x - y)
+
+  # required summary stats
+  mean_ae   <- mean(abs_err)
+  median_ae <- median(abs_err)      # your MAE in text
+  sd_ae     <- sd(abs_err)
+
+  # Spearman rho (as per your methods text)
+  rho <- suppressWarnings(cor(x, y, method = "spearman", use = "complete.obs"))
+
+  # linear regression: Predicted ~ Age
+  lm_fit <- lm(y ~ x)
+  lm_sum <- summary(lm_fit)
+
+  list(
+    N = length(x),
+    sd_ae = sd_ae,
+    mean_ae = mean_ae,
+    median_ae = median_ae,
+    cor = rho,  # Spearman rho
+    rmse = rmse_from_preds(x, y),
+    n_gt6 = sum(abs_err > 6),
+    n_gt10 = sum(abs_err > 10),
+    max_ae = max(abs_err),
+    intercept = unname(coef(lm_fit)[1]),
+    slope = unname(coef(lm_fit)[2]),
+    r_squared = unname(lm_sum$r.squared)
+  )
+}
+
+# your LOOCV model columns
+model_base  <- c("BSLFind", "BSHFind", "ABSFind", "LeftFind", "RightFind")
+model_loocv <- paste0(model_base, "_LOOCV")
+
+# compute metrics for each model
+metrics_list <- list()
+for (i in seq_along(model_loocv)) {
+  m <- model_loocv[i]
+  metrics_list[[m]] <- metrics_from_loocv_col(PolynomialRegrF, m)
+}
+
+# Build comparison table EXACTLY like your original style
+model_comparison <- data.frame(
+  Metric = c("Standard Deviation of Absolute Error",
+             "Mean Absolute Error",
+             "Median Absolute Error (MAE)",
+             "Correlation with Measured Age (Spearman rho)",
+             "Test RMSE (LOOCV)",
+             "N samples with |AE| > 6 years",
+             "N samples with |AE| > 10 years",
+             "Maximum Absolute Error",
+             "Regression intercept",
+             "Regression slope",
+             "Regression R-squared"),
+  check.names = FALSE
+)
+
+append_col <- function(df, model_name, metrics) {
+  df[[model_name]] <- c(
+    metrics$sd_ae,
+    metrics$mean_ae,
+    metrics$median_ae,
+    metrics$cor,
+    metrics$rmse,
+    metrics$n_gt6,
+    metrics$n_gt10,
+    metrics$max_ae,
+    metrics$intercept,
+    metrics$slope,
+    metrics$r_squared
+  )
+  df
+}
+
+for (m in model_loocv) {
+  model_comparison <- append_col(model_comparison, m, metrics_list[[m]])
+}
+
+print(model_comparison)
+
+# Save comparison table to Excel (same idea as your original)
+writexl::write_xlsx(
+  model_comparison,
+  "C:/Users/ehanninger/OneDrive - Massey University/Desktop/Evis PhD/Chapters/Chapter 4 Bone age/Statistical analysis/bone aging/Without_outlier/Model_comparison_F_ind_score_with_regression_LOOCV.xlsx"
+)
+
+```
+
+
+### **g) Model comparison F**
+
+```{r  comparison F}
+
+## ============================================================
+## Pairwise comparisons (FEMALES) — ALL MODELS (20 total)
+## USING LOOCV AGE PREDICTIONS ONLY
+## ============================================================
+
+suppressPackageStartupMessages({
+  library(dplyr)
+  library(writexl)
+})
+
+delta_mae <- 0.5
+alpha     <- 0.05
+B         <- 1000
+set.seed(12345)
+
+# ---- ALL FEMALE *LOOCV* MODEL COLUMNS ----
+model_names_F <- c(
+  "BSLFavg_LOOCV","BSHFavg_LOOCV","ABSFavg_LOOCV","LeftFavg_LOOCV","RightFavg_LOOCV",
+  "BSLFmax_LOOCV","BSHFmax_LOOCV","ABSFmax_LOOCV","LeftFmax_LOOCV","RightFmax_LOOCV",
+  "BSLFmin_LOOCV","BSHFmin_LOOCV","ABSFmin_LOOCV","LeftFmin_LOOCV","RightFmin_LOOCV",
+  "BSLFind_LOOCV","BSHFind_LOOCV","ABSFind_LOOCV","LeftFind_LOOCV","RightFind_LOOCV"
+)
+
+missing_F <- setdiff(model_names_F, names(PolynomialRegrF))
+if (length(missing_F) > 0) {
+  stop("Missing LOOCV models in PolynomialRegrF: ",
+       paste(missing_F, collapse = ", "))
+}
+
+# ---- Pairwise comparison based on LOOCV predictions ----
+compare_models_mae_F <- function(df, m1, m2, delta_mae, alpha, B) {
+
+  sub_df <- df %>%
+    dplyr::select(ID, Age, dplyr::all_of(c(m1, m2))) %>%
+    dplyr::filter(is.finite(.data[[m1]]),
+                  is.finite(.data[[m2]]))
+
+  n <- nrow(sub_df)
+
+  d1 <- abs(sub_df$Age - sub_df[[m1]])
+  d2 <- abs(sub_df$Age - sub_df[[m2]])
+
+  diff_err <- d1 - d2
+
+  mae  <- mean(abs(diff_err))
+  rmse <- sqrt(mean(diff_err^2))
+
+  boot_mae <- replicate(
+    B,
+    mean(abs(sample(diff_err, replace = TRUE)))
+  )
+
+  mae_CI <- stats::quantile(
+    boot_mae,
+    probs = c(alpha, 1 - alpha),
+    names = FALSE
+  )
+
+  equiv_mae <- (mae_CI[2] <= delta_mae)
+
+  cor_spea <- suppressWarnings(
+    stats::cor(sub_df[[m1]], sub_df[[m2]], method = "spearman")
+  )
+
+  pair_sorted <- sort(c(m1, m2))
+
+  list(
+    model1       = pair_sorted[1],
+    model2       = pair_sorted[2],
+    models       = paste(pair_sorted[1], "vs", pair_sorted[2]),
+    n            = n,
+    MAE          = mae,
+    RMSE         = rmse,
+    MAE_CI       = mae_CI,
+    Equiv_MAE    = equiv_mae,
+    Spearman_rho = cor_spea
+  )
+}
+
+# ---- Run all pairwise comparisons ----
+pairs_F   <- combn(model_names_F, 2, simplify = FALSE)
+
+results_F <- lapply(pairs_F, function(p) {
+  compare_models_mae_F(
+    PolynomialRegrF,
+    p[1],
+    p[2],
+    delta_mae,
+    alpha,
+    B
+  )
+})
+
+# ---- Assemble for Excel ----
+results_F_export <- do.call(rbind, lapply(results_F, function(res) {
+  data.frame(
+    Sex              = "Female",
+    Model_1          = res$model1,
+    Model_2          = res$model2,
+    Model_comparison = res$models,
+    N_pairs          = res$n,
+    Mean_AE_yr       = res$MAE,
+    RMSE_yr          = res$RMSE,
+    CI90_MAE_lower   = res$MAE_CI[1],
+    CI90_MAE_upper   = res$MAE_CI[2],
+    Equivalence_MAE  = ifelse(
+      isTRUE(res$Equiv_MAE),
+      "Equivalent (upper CI ≤ 0.5 yr)",
+      "Not equivalent"
+    ),
+    Spearman_rho     = res$Spearman_rho,
+    stringsAsFactors = FALSE
+  )
+}))
+
+results_F_export <- results_F_export %>%
+  dplyr::arrange(Model_1, Model_2)
+
+# ---- SAVE EXCEL OUTPUT ----
+writexl::write_xlsx(
+  results_F_export,
+  "C:/Users/ehanninger/OneDrive - Massey University/Desktop/Evis PhD/Chapters/Chapter 4 Bone age/Statistical analysis/bone aging/Without_outlier/Females_all_models_comparison_LOOCV.xlsx"
+)
+
+
+```
+
+
+## **2. Males**
+
+### **a) Load libraries**
+
+```{r libraries2, results=FALSE, message=FALSE}
+
+install_if_needed <- function(pkg) {
+  if (!requireNamespace(pkg, quietly = TRUE)) {
+    install.packages(pkg)
+  }
+}
+
+install_if_needed("dplyr")
+install_if_needed("ggplot2")
+install_if_needed("readxl")
+install_if_needed("writexl")
+install_if_needed("openxlsx")
+
+library(dplyr)
+library(ggplot2)
+library(readxl)
+library(writexl)
+library(openxlsx)
+
+
+```
+
+### **b) Load and prepare data**
+
+```{r data prep2.1, results='hide', message=FALSE}
+
+
+rm(list = ls())
+
+library(readxl)
+library(dplyr)
+
+# READ exactly as before, but treat "ND", "NA", and blank cells as missing
+PolynomialRegrM <- read_excel(
+  "C:/Users/ehanninger/OneDrive - Massey University/Desktop/Evis PhD/Chapters/Chapter 4 Bone age/Statistical analysis/5. Scores for the whole data set.xlsx",
+  sheet = "Males_Aging",
+  na = c("ND", "NA", "")   # <- add "ND" here
+) %>%
+  mutate(Age = as.numeric(Age)) %>%   # ensure Age is numeric
+  filter(!is.na(Age))    %>%
+   filter(!ID %in% c("KS23-45Dd",
+                    "KS09-13Dd",
+                    "KS23-50Dd",
+                    "KS15-16Dd"))             
+# Sanity check
+stopifnot(is.numeric(PolynomialRegrM$Age))
+
+
+
+```
+
+
+### **c) Combined score, average M**
+
+```{r polynomial regression M comb avg}
+
+
+set.seed(42)
+
+library(dplyr)
+library(tibble)
+library(ggplot2)
+library(readxl)
+library(writexl)
+
+# ============================================================
+# CHECKS
+# ============================================================
+
+stopifnot(exists("PolynomialRegrM"))
+stopifnot(all(c("ID", "Age") %in% names(PolynomialRegrM)))
+
+fmt_coef <- function(x) formatC(x, digits = 6, format = "fg")
+
+# ============================================================
+# LOOCV polynomial fitter (degree 2)
+# - creates: <out_name>_Final  (full-data fit predictions)
+# - creates: <out_name>_LOOCV  (leave-one-out predictions)
+# - prints polynomial equation from full-data fit
+# ============================================================
+
+fit_poly_loocv_for_score <- function(df, score_col, out_name, degree = 2L) {
+
+  stopifnot(score_col %in% names(df))
+  stopifnot(all(c("ID", "Age") %in% names(df)))
+
+  n <- nrow(df)
+  loocv_pred <- rep(NA_real_, n)
+
+  form <- as.formula(paste0("Age ~ poly(", score_col, ", ", degree, ", raw = TRUE)"))
+
+  # ---- LOOCV loop ----
+  for (i in seq_len(n)) {
+
+    train_data <- df[-i, , drop = FALSE]
+    test_data  <- df[i,  , drop = FALSE]
+
+    # if predictor is NA for the left-out sample, prediction remains NA
+    if (is.na(test_data[[score_col]]) || is.na(test_data$Age)) {
+      loocv_pred[i] <- NA_real_
+      next
+    }
+
+    mod <- lm(form, data = train_data)
+    loocv_pred[i] <- as.numeric(predict(mod, newdata = test_data))
+  }
+
+  # store LOOCV predictions
+  loocv_name <- paste0(out_name, "_LOOCV")
+  df[[loocv_name]] <- loocv_pred
+
+  # final model on full data (equation + final preds)
+  final_model <- lm(form, data = df)
+  coefs <- coef(final_model)
+
+  poly_string <- paste0(
+    fmt_coef(coefs[1]),
+    " + ", fmt_coef(coefs[2]), " * ", score_col,
+    " + ", fmt_coef(coefs[3]), " * ", score_col, "^2"
+  )
+
+  cat("\n==============================\n")
+  cat("Model:", out_name, "(score =", score_col, ")\n")
+  cat("Final polynomial (full data):\n", poly_string, "\n")
+
+  final_name <- paste0(out_name, "_Final")
+  df[[final_name]] <- as.numeric(predict(final_model, newdata = df))
+
+  list(
+    df = df,
+    final_model = final_model,
+    polynomial_text = poly_string,
+    loocv_col = loocv_name,
+    final_col = final_name
+  )
+}
+
+# ============================================================
+# Fit all models (your original list)
+# ============================================================
+
+model_specs <- list(
+  BSLMavg   = list(score_col = "LowestA"),
+  BSHMavg   = list(score_col = "HighestA"),
+  ABSMavg   = list(score_col = "AverageA"),
+  LeftMavg  = list(score_col = "OssificationAL"),
+  RightMavg = list(score_col = "OssificationAR")
+)
+
+for (m in names(model_specs)) {
+
+  sc <- model_specs[[m]]$score_col
+
+  res <- fit_poly_loocv_for_score(
+    df        = PolynomialRegrM,
+    score_col = sc,
+    out_name  = m,
+    degree    = 2L
+  )
+
+  PolynomialRegrM <- res$df
+
+  assign(paste0("final_model_", m), res$final_model, envir = .GlobalEnv)
+  assign(paste0("poly_text_",  m), res$polynomial_text, envir = .GlobalEnv)
+}
+
+# ============================================================
+# EXPORT predictions (Final + LOOCV) to Excel
+# ============================================================
+
+out_path <- "C:/Users/ehanninger/OneDrive - Massey University/Desktop/Evis PhD/Chapters/Chapter 4 Bone age/Statistical analysis/bone aging/Without_outlier/EstimatedAges/EstimatedAgeMales.xlsx"
+
+new_cols <- c(
+  "ID", "Age",
+  "BSLMavg_Final", "BSLMavg_LOOCV",
+  "BSHMavg_Final", "BSHMavg_LOOCV",
+  "ABSMavg_Final", "ABSMavg_LOOCV",
+  "LeftMavg_Final", "LeftMavg_LOOCV",
+  "RightMavg_Final", "RightMavg_LOOCV"
+)
+
+new_df <- PolynomialRegrM %>%
+  dplyr::select(dplyr::any_of(new_cols))
+
+dir.create(dirname(out_path), recursive = TRUE, showWarnings = FALSE)
+
+if (file.exists(out_path)) {
+  old_df <- readxl::read_xlsx(out_path)
+  export_df <- old_df %>% dplyr::left_join(new_df, by = "ID")
+} else {
+  export_df <- new_df
+}
+
+writexl::write_xlsx(export_df, path = out_path)
+
+cat("\nSaved Female estimates (Final + LOOCV) to:\n",
+    normalizePath(out_path, winslash = "/"), "\n")
+
+# ============================================================
+# METRICS for LOOCV predictions (what you asked for)
+# ============================================================
+
+compute_metrics_loocv <- function(df, pred_col) {
+
+  if (!(pred_col %in% names(df))) stop("Missing column: ", pred_col)
+
+  ok <- complete.cases(df$Age, df[[pred_col]])
+  x  <- df$Age[ok]
+  y  <- df[[pred_col]][ok]
+
+  abs_err <- abs(x - y)
+
+  rho <- suppressWarnings(cor(x, y, method = "spearman", use = "complete.obs"))
+  lm_fit <- lm(y ~ x)
+  lm_sum <- summary(lm_fit)
+
+  list(
+    N = length(x),
+    MeanAbsError = mean(abs_err),
+    MedianAbsError_MAE = median(abs_err),
+    SDAbsError = sd(abs_err),
+    Spearman_rho = rho,
+    Intercept = unname(coef(lm_fit)[1]),
+    Slope = unname(coef(lm_fit)[2]),
+    R2 = unname(lm_sum$r.squared),
+    N_AE_gt_6 = sum(abs_err > 6),
+    N_AE_gt_10 = sum(abs_err > 10),
+    MaxAbsError = max(abs_err)
+  )
+}
+
+loocv_models <- c("BSLMavg_LOOCV", "BSHMavg_LOOCV", "ABSMavg_LOOCV", "LeftMavg_LOOCV", "RightMavg_LOOCV")
+
+metrics_table <- bind_rows(lapply(loocv_models, function(m) {
+  met <- compute_metrics_loocv(PolynomialRegrM, m)
+  tibble(
+    Model = m,
+    N = met$N,
+    MeanAbsError = met$MeanAbsError,
+    MedianAbsError_MAE = met$MedianAbsError_MAE,
+    SDAbsError = met$SDAbsError,
+    Spearman_rho = met$Spearman_rho,
+    N_AE_gt_6 = met$N_AE_gt_6,
+    N_AE_gt_10 = met$N_AE_gt_10,
+    MaxAbsError = met$MaxAbsError,
+    Intercept = met$Intercept,
+    Slope = met$Slope,
+    R2 = met$R2
+  )
+}))
+
+print(metrics_table)
+
+writexl::write_xlsx(
+  metrics_table,
+  "C:/Users/ehanninger/OneDrive - Massey University/Desktop/Evis PhD/Chapters/Chapter 4 Bone age/Statistical analysis/bone aging/Without_outlier/Model_metrics_M_avg_LOOCV.xlsx"
+)
+
+# ============================================================
+# PLOTS (panel style) using LOOCV predictions
+# ============================================================
+
+plot_dir_gg <- "C:/Users/ehanninger/OneDrive - Massey University/Desktop/Evis PhD/Chapters/Chapter 4 Bone age/Statistical analysis/bone aging/Without_outlier/Plots_Males_avg_LOOCV"
+dir.create(plot_dir_gg, recursive = TRUE, showWarnings = FALSE)
+
+plot_model_panel <- function(df, pred_col, metrics, line1_label) {
+
+  ok <- complete.cases(df$Age, df[[pred_col]])
+  df_plot <- df[ok, ]
+
+  line2_expr <- bquote(
+    italic(n) == .(metrics$N) * ",  " *
+      "MAE = " * .(sprintf("%.2f", metrics$MedianAbsError_MAE)) * ",  " *
+      italic(rho) * " = " * .(sprintf("%.2f", metrics$Spearman_rho))
+  )
+  line2 <- deparse1(line2_expr)
+
+  p <- ggplot(df_plot, aes(x = Age, y = .data[[pred_col]])) +
+    geom_point(shape = 1, size = 2.2, stroke = 0.9, color = "black") +
+    geom_abline(slope = 1, intercept = 0, linetype = "dashed") +
+    geom_smooth(method = "lm", se = FALSE, size = 1.1, color = "blue") +
+    annotate("text", x = 2, y = 33.5, hjust = 0, vjust = 1,
+             label = line1_label, size = 4.3) +
+    annotate("text", x = 2, y = 31.8, hjust = 0, vjust = 1,
+             label = line2, parse = TRUE, size = 4.3) +
+    labs(x = "dental age", y = "predicted age") +
+    coord_fixed(xlim = c(0, 35), ylim = c(0, 35), ratio = 1) +
+    theme_classic(base_size = 14)
+
+  png_file <- file.path(plot_dir_gg, paste0("Plot_M_", pred_col, "_panel.png"))
+  ggsave(filename = png_file, plot = p, width = 5, height = 5, dpi = 300)
+  cat("Saved ggplot panel for", pred_col, "to:", normalizePath(png_file, winslash = "/"), "\n")
+}
+
+line1_labels <- c(
+  BSLMavg   = "Males",
+  BSHMavg   = "Males",
+  ABSMavg   = "Males",
+  LeftMavg  = "Males",
+  RightMavg = "Males"
+)
+
+# plot each LOOCV model
+for (i in seq_along(loocv_models)) {
+  m <- loocv_models[i]
+  base_name <- sub("_LOOCV$", "", m)
+  met <- compute_metrics_loocv(PolynomialRegrM, m)
+  plot_model_panel(PolynomialRegrM, m, met, line1_labels[[base_name]])
+}
+
+## ============================================================
+## FULL MODEL COMPARISON TABLE (LOOCV)
+## (same wide format as your original script)
+## ============================================================
+
+# helper: RMSE from LOOCV predictions
+rmse_from_preds <- function(truth, pred) {
+  ok <- complete.cases(truth, pred)
+  sqrt(mean((truth[ok] - pred[ok])^2))
+}
+
+# helper: metrics from LOOCV column
+metrics_from_loocv_col <- function(df, pred_col) {
+
+  ok <- complete.cases(df$Age, df[[pred_col]])
+  x  <- df$Age[ok]
+  y  <- df[[pred_col]][ok]
+
+  abs_err <- abs(x - y)
+
+  # required summary stats
+  mean_ae   <- mean(abs_err)
+  median_ae <- median(abs_err)      # your MAE in text
+  sd_ae     <- sd(abs_err)
+
+  # Spearman rho (as per your methods text)
+  rho <- suppressWarnings(cor(x, y, method = "spearman", use = "complete.obs"))
+
+  # linear regression: Predicted ~ Age
+  lm_fit <- lm(y ~ x)
+  lm_sum <- summary(lm_fit)
+
+  list(
+    N = length(x),
+    sd_ae = sd_ae,
+    mean_ae = mean_ae,
+    median_ae = median_ae,
+    cor = rho,  # Spearman rho
+    rmse = rmse_from_preds(x, y),
+    n_gt6 = sum(abs_err > 6),
+    n_gt10 = sum(abs_err > 10),
+    max_ae = max(abs_err),
+    intercept = unname(coef(lm_fit)[1]),
+    slope = unname(coef(lm_fit)[2]),
+    r_squared = unname(lm_sum$r.squared)
+  )
+}
+
+# your LOOCV model columns
+model_base  <- c("BSLMavg", "BSHMavg", "ABSMavg", "LeftMavg", "RightMavg")
+model_loocv <- paste0(model_base, "_LOOCV")
+
+# compute metrics for each model
+metrics_list <- list()
+for (i in seq_along(model_loocv)) {
+  m <- model_loocv[i]
+  metrics_list[[m]] <- metrics_from_loocv_col(PolynomialRegrM, m)
+}
+
+# Build comparison table EXACTLY like your original style
+model_comparison <- data.frame(
+  Metric = c("Standard Deviation of Absolute Error",
+             "Mean Absolute Error",
+             "Median Absolute Error (MAE)",
+             "Correlation with Measured Age (Spearman rho)",
+             "Test RMSE (LOOCV)",
+             "N samples with |AE| > 6 years",
+             "N samples with |AE| > 10 years",
+             "Maximum Absolute Error",
+             "Regression intercept",
+             "Regression slope",
+             "Regression R-squared"),
+  check.names = FALSE
+)
+
+append_col <- function(df, model_name, metrics) {
+  df[[model_name]] <- c(
+    metrics$sd_ae,
+    metrics$mean_ae,
+    metrics$median_ae,
+    metrics$cor,
+    metrics$rmse,
+    metrics$n_gt6,
+    metrics$n_gt10,
+    metrics$max_ae,
+    metrics$intercept,
+    metrics$slope,
+    metrics$r_squared
+  )
+  df
+}
+
+for (m in model_loocv) {
+  model_comparison <- append_col(model_comparison, m, metrics_list[[m]])
+}
+
+print(model_comparison)
+
+# Save comparison table to Excel (same idea as your original)
+writexl::write_xlsx(
+  model_comparison,
+  "C:/Users/ehanninger/OneDrive - Massey University/Desktop/Evis PhD/Chapters/Chapter 4 Bone age/Statistical analysis/bone aging/Without_outlier/Model_comparison_M_avg_score_with_regression_LOOCV.xlsx"
+)
+
+
+```
+
+
+### **d) Combined score, max M**
+
+```{r polynomial regression M comb max}
+
+
+
+set.seed(42)
+
+library(dplyr)
+library(tibble)
+library(ggplot2)
+library(readxl)
+library(writexl)
+
+# ============================================================
+# CHECKS
+# ============================================================
+
+stopifnot(exists("PolynomialRegrM"))
+stopifnot(all(c("ID", "Age") %in% names(PolynomialRegrM)))
+
+fmt_coef <- function(x) formatC(x, digits = 6, format = "fg")
+
+# ============================================================
+# LOOCV polynomial fitter (degree 2)
+# - creates: <out_name>_Final  (full-data fit predictions)
+# - creates: <out_name>_LOOCV  (leave-one-out predictions)
+# - prints polynomial equation from full-data fit
+# ============================================================
+
+fit_poly_loocv_for_score <- function(df, score_col, out_name, degree = 2L) {
+
+  stopifnot(score_col %in% names(df))
+  stopifnot(all(c("ID", "Age") %in% names(df)))
+
+  n <- nrow(df)
+  loocv_pred <- rep(NA_real_, n)
+
+  form <- as.formula(paste0("Age ~ poly(", score_col, ", ", degree, ", raw = TRUE)"))
+
+  # ---- LOOCV loop ----
+  for (i in seq_len(n)) {
+
+    train_data <- df[-i, , drop = FALSE]
+    test_data  <- df[i,  , drop = FALSE]
+
+    # if predictor is NA for the left-out sample, prediction remains NA
+    if (is.na(test_data[[score_col]]) || is.na(test_data$Age)) {
+      loocv_pred[i] <- NA_real_
+      next
+    }
+
+    mod <- lm(form, data = train_data)
+    loocv_pred[i] <- as.numeric(predict(mod, newdata = test_data))
+  }
+
+  # store LOOCV predictions
+  loocv_name <- paste0(out_name, "_LOOCV")
+  df[[loocv_name]] <- loocv_pred
+
+  # final model on full data (equation + final preds)
+  final_model <- lm(form, data = df)
+  coefs <- coef(final_model)
+
+  poly_string <- paste0(
+    fmt_coef(coefs[1]),
+    " + ", fmt_coef(coefs[2]), " * ", score_col,
+    " + ", fmt_coef(coefs[3]), " * ", score_col, "^2"
+  )
+
+  cat("\n==============================\n")
+  cat("Model:", out_name, "(score =", score_col, ")\n")
+  cat("Final polynomial (full data):\n", poly_string, "\n")
+
+  final_name <- paste0(out_name, "_Final")
+  df[[final_name]] <- as.numeric(predict(final_model, newdata = df))
+
+  list(
+    df = df,
+    final_model = final_model,
+    polynomial_text = poly_string,
+    loocv_col = loocv_name,
+    final_col = final_name
+  )
+}
+
+# ============================================================
+# Fit all models (your original list)
+# ============================================================
+
+model_specs <- list(
+  BSLMmax   = list(score_col = "Lowest"),
+  BSHMmax   = list(score_col = "Highest"),
+  ABSMmax   = list(score_col = "Average"),
+  LeftMmax  = list(score_col = "OssificationL"),
+  RightMmax = list(score_col = "OssificationR")
+)
+
+for (m in names(model_specs)) {
+
+  sc <- model_specs[[m]]$score_col
+
+  res <- fit_poly_loocv_for_score(
+    df        = PolynomialRegrM,
+    score_col = sc,
+    out_name  = m,
+    degree    = 2L
+  )
+
+  PolynomialRegrM <- res$df
+
+  assign(paste0("final_model_", m), res$final_model, envir = .GlobalEnv)
+  assign(paste0("poly_text_",  m), res$polynomial_text, envir = .GlobalEnv)
+}
+
+# ============================================================
+# EXPORT predictions (Final + LOOCV) to Excel
+# ============================================================
+
+out_path <- "C:/Users/ehanninger/OneDrive - Massey University/Desktop/Evis PhD/Chapters/Chapter 4 Bone age/Statistical analysis/bone aging/Without_outlier/EstimatedAges/EstimatedAgeMales.xlsx"
+
+new_cols <- c(
+  "ID",
+  "BSLMmax_Final", "BSLMmax_LOOCV",
+  "BSHMmax_Final", "BSHMmax_LOOCV",
+  "ABSMmax_Final", "ABSMmax_LOOCV",
+  "LeftMmax_Final", "LeftMmax_LOOCV",
+  "RightMmax_Final", "RightMmax_LOOCV"
+)
+
+new_df <- PolynomialRegrM %>%
+  dplyr::select(dplyr::any_of(new_cols))
+
+dir.create(dirname(out_path), recursive = TRUE, showWarnings = FALSE)
+
+if (file.exists(out_path)) {
+  old_df <- readxl::read_xlsx(out_path)
+  export_df <- old_df %>% dplyr::left_join(new_df, by = "ID")
+} else {
+  export_df <- new_df
+}
+
+writexl::write_xlsx(export_df, path = out_path)
+
+cat("\nSaved Female estimates (Final + LOOCV) to:\n",
+    normalizePath(out_path, winslash = "/"), "\n")
+
+# ============================================================
+# METRICS for LOOCV predictions (what you asked for)
+# ============================================================
+
+compute_metrics_loocv <- function(df, pred_col) {
+
+  if (!(pred_col %in% names(df))) stop("Missing column: ", pred_col)
+
+  ok <- complete.cases(df$Age, df[[pred_col]])
+  x  <- df$Age[ok]
+  y  <- df[[pred_col]][ok]
+
+  abs_err <- abs(x - y)
+
+  rho <- suppressWarnings(cor(x, y, method = "spearman", use = "complete.obs"))
+  lm_fit <- lm(y ~ x)
+  lm_sum <- summary(lm_fit)
+
+  list(
+    N = length(x),
+    MeanAbsError = mean(abs_err),
+    MedianAbsError_MAE = median(abs_err),
+    SDAbsError = sd(abs_err),
+    Spearman_rho = rho,
+    Intercept = unname(coef(lm_fit)[1]),
+    Slope = unname(coef(lm_fit)[2]),
+    R2 = unname(lm_sum$r.squared),
+    N_AE_gt_6 = sum(abs_err > 6),
+    N_AE_gt_10 = sum(abs_err > 10),
+    MaxAbsError = max(abs_err)
+  )
+}
+
+loocv_models <- c("BSLMmax_LOOCV", "BSHMmax_LOOCV", "ABSMmax_LOOCV", "LeftMmax_LOOCV", "RightMmax_LOOCV")
+
+metrics_table <- bind_rows(lapply(loocv_models, function(m) {
+  met <- compute_metrics_loocv(PolynomialRegrM, m)
+  tibble(
+    Model = m,
+    N = met$N,
+    MeanAbsError = met$MeanAbsError,
+    MedianAbsError_MAE = met$MedianAbsError_MAE,
+    SDAbsError = met$SDAbsError,
+    Spearman_rho = met$Spearman_rho,
+    N_AE_gt_6 = met$N_AE_gt_6,
+    N_AE_gt_10 = met$N_AE_gt_10,
+    MaxAbsError = met$MaxAbsError,
+    Intercept = met$Intercept,
+    Slope = met$Slope,
+    R2 = met$R2
+  )
+}))
+
+print(metrics_table)
+
+writexl::write_xlsx(
+  metrics_table,
+  "C:/Users/ehanninger/OneDrive - Massey University/Desktop/Evis PhD/Chapters/Chapter 4 Bone age/Statistical analysis/bone aging/Without_outlier/Model_metrics_M_max_LOOCV.xlsx"
+)
+
+# ============================================================
+# PLOTS (panel style) using LOOCV predictions
+# ============================================================
+
+plot_dir_gg <- "C:/Users/ehanninger/OneDrive - Massey University/Desktop/Evis PhD/Chapters/Chapter 4 Bone age/Statistical analysis/bone aging/Without_outlier/Plots_Males_max_LOOCV"
+dir.create(plot_dir_gg, recursive = TRUE, showWarnings = FALSE)
+
+plot_model_panel <- function(df, pred_col, metrics, line1_label) {
+
+  ok <- complete.cases(df$Age, df[[pred_col]])
+  df_plot <- df[ok, ]
+
+  line2_expr <- bquote(
+    italic(n) == .(metrics$N) * ",  " *
+      "MAE = " * .(sprintf("%.2f", metrics$MedianAbsError_MAE)) * ",  " *
+      italic(rho) * " = " * .(sprintf("%.2f", metrics$Spearman_rho))
+  )
+  line2 <- deparse1(line2_expr)
+
+  p <- ggplot(df_plot, aes(x = Age, y = .data[[pred_col]])) +
+    geom_point(shape = 1, size = 2.2, stroke = 0.9, color = "black") +
+    geom_abline(slope = 1, intercept = 0, linetype = "dashed") +
+    geom_smooth(method = "lm", se = FALSE, size = 1.1, color = "blue") +
+    annotate("text", x = 2, y = 33.5, hjust = 0, vjust = 1,
+             label = line1_label, size = 4.3) +
+    annotate("text", x = 2, y = 31.8, hjust = 0, vjust = 1,
+             label = line2, parse = TRUE, size = 4.3) +
+    labs(x = "dental age", y = "predicted age") +
+    coord_fixed(xlim = c(0, 35), ylim = c(0, 35), ratio = 1) +
+    theme_classic(base_size = 14)
+
+  png_file <- file.path(plot_dir_gg, paste0("Plot_M_", pred_col, "_panel.png"))
+  ggsave(filename = png_file, plot = p, width = 5, height = 5, dpi = 300)
+  cat("Saved ggplot panel for", pred_col, "to:", normalizePath(png_file, winslash = "/"), "\n")
+}
+
+line1_labels <- c(
+  BSLMmax   = "Males",
+  BSHMmax   = "Males",
+  ABSMmax   = "Males",
+  LeftMmax  = "Males",
+  RightMmax = "Males"
+)
+
+# plot each LOOCV model
+for (i in seq_along(loocv_models)) {
+  m <- loocv_models[i]
+  base_name <- sub("_LOOCV$", "", m)
+  met <- compute_metrics_loocv(PolynomialRegrM, m)
+  plot_model_panel(PolynomialRegrM, m, met, line1_labels[[base_name]])
+}
+
+## ============================================================
+## FULL MODEL COMPARISON TABLE (LOOCV)
+## (same wide format as your original script)
+## ============================================================
+
+# helper: RMSE from LOOCV predictions
+rmse_from_preds <- function(truth, pred) {
+  ok <- complete.cases(truth, pred)
+  sqrt(mean((truth[ok] - pred[ok])^2))
+}
+
+# helper: metrics from LOOCV column
+metrics_from_loocv_col <- function(df, pred_col) {
+
+  ok <- complete.cases(df$Age, df[[pred_col]])
+  x  <- df$Age[ok]
+  y  <- df[[pred_col]][ok]
+
+  abs_err <- abs(x - y)
+
+  # required summary stats
+  mean_ae   <- mean(abs_err)
+  median_ae <- median(abs_err)      # your MAE in text
+  sd_ae     <- sd(abs_err)
+
+  # Spearman rho (as per your methods text)
+  rho <- suppressWarnings(cor(x, y, method = "spearman", use = "complete.obs"))
+
+  # linear regression: Predicted ~ Age
+  lm_fit <- lm(y ~ x)
+  lm_sum <- summary(lm_fit)
+
+  list(
+    N = length(x),
+    sd_ae = sd_ae,
+    mean_ae = mean_ae,
+    median_ae = median_ae,
+    cor = rho,  # Spearman rho
+    rmse = rmse_from_preds(x, y),
+    n_gt6 = sum(abs_err > 6),
+    n_gt10 = sum(abs_err > 10),
+    max_ae = max(abs_err),
+    intercept = unname(coef(lm_fit)[1]),
+    slope = unname(coef(lm_fit)[2]),
+    r_squared = unname(lm_sum$r.squared)
+  )
+}
+
+# your LOOCV model columns
+model_base  <- c("BSLMmax", "BSHMmax", "ABSMmax", "LeftMmax", "RightMmax")
+model_loocv <- paste0(model_base, "_LOOCV")
+
+# compute metrics for each model
+metrics_list <- list()
+for (i in seq_along(model_loocv)) {
+  m <- model_loocv[i]
+  metrics_list[[m]] <- metrics_from_loocv_col(PolynomialRegrM, m)
+}
+
+# Build comparison table EXACTLY like your original style
+model_comparison <- data.frame(
+  Metric = c("Standard Deviation of Absolute Error",
+             "Mean Absolute Error",
+             "Median Absolute Error (MAE)",
+             "Correlation with Measured Age (Spearman rho)",
+             "Test RMSE (LOOCV)",
+             "N samples with |AE| > 6 years",
+             "N samples with |AE| > 10 years",
+             "Maximum Absolute Error",
+             "Regression intercept",
+             "Regression slope",
+             "Regression R-squared"),
+  check.names = FALSE
+)
+
+append_col <- function(df, model_name, metrics) {
+  df[[model_name]] <- c(
+    metrics$sd_ae,
+    metrics$mean_ae,
+    metrics$median_ae,
+    metrics$cor,
+    metrics$rmse,
+    metrics$n_gt6,
+    metrics$n_gt10,
+    metrics$max_ae,
+    metrics$intercept,
+    metrics$slope,
+    metrics$r_squared
+  )
+  df
+}
+
+for (m in model_loocv) {
+  model_comparison <- append_col(model_comparison, m, metrics_list[[m]])
+}
+
+print(model_comparison)
+
+# Save comparison table to Excel (same idea as your original)
+writexl::write_xlsx(
+  model_comparison,
+  "C:/Users/ehanninger/OneDrive - Massey University/Desktop/Evis PhD/Chapters/Chapter 4 Bone age/Statistical analysis/bone aging/Without_outlier/Model_comparison_M_max_score_with_regression_LOOCV.xlsx"
+)
+
+```
+
+### **e) Combined score, min M**
+
+```{r polynomial regression M com score min}
+
+
+
+set.seed(42)
+
+library(dplyr)
+library(tibble)
+library(ggplot2)
+library(readxl)
+library(writexl)
+
+# ============================================================
+# CHECKS
+# ============================================================
+
+stopifnot(exists("PolynomialRegrM"))
+stopifnot(all(c("ID", "Age") %in% names(PolynomialRegrM)))
+
+fmt_coef <- function(x) formatC(x, digits = 6, format = "fg")
+
+# ============================================================
+# LOOCV polynomial fitter (degree 2)
+# - creates: <out_name>_Final  (full-data fit predictions)
+# - creates: <out_name>_LOOCV  (leave-one-out predictions)
+# - prints polynomial equation from full-data fit
+# ============================================================
+
+fit_poly_loocv_for_score <- function(df, score_col, out_name, degree = 2L) {
+
+  stopifnot(score_col %in% names(df))
+  stopifnot(all(c("ID", "Age") %in% names(df)))
+
+  n <- nrow(df)
+  loocv_pred <- rep(NA_real_, n)
+
+  form <- as.formula(paste0("Age ~ poly(", score_col, ", ", degree, ", raw = TRUE)"))
+
+  # ---- LOOCV loop ----
+  for (i in seq_len(n)) {
+
+    train_data <- df[-i, , drop = FALSE]
+    test_data  <- df[i,  , drop = FALSE]
+
+    # if predictor is NA for the left-out sample, prediction remains NA
+    if (is.na(test_data[[score_col]]) || is.na(test_data$Age)) {
+      loocv_pred[i] <- NA_real_
+      next
+    }
+
+    mod <- lm(form, data = train_data)
+    loocv_pred[i] <- as.numeric(predict(mod, newdata = test_data))
+  }
+
+  # store LOOCV predictions
+  loocv_name <- paste0(out_name, "_LOOCV")
+  df[[loocv_name]] <- loocv_pred
+
+  # final model on full data (equation + final preds)
+  final_model <- lm(form, data = df)
+  coefs <- coef(final_model)
+
+  poly_string <- paste0(
+    fmt_coef(coefs[1]),
+    " + ", fmt_coef(coefs[2]), " * ", score_col,
+    " + ", fmt_coef(coefs[3]), " * ", score_col, "^2"
+  )
+
+  cat("\n==============================\n")
+  cat("Model:", out_name, "(score =", score_col, ")\n")
+  cat("Final polynomial (full data):\n", poly_string, "\n")
+
+  final_name <- paste0(out_name, "_Final")
+  df[[final_name]] <- as.numeric(predict(final_model, newdata = df))
+
+  list(
+    df = df,
+    final_model = final_model,
+    polynomial_text = poly_string,
+    loocv_col = loocv_name,
+    final_col = final_name
+  )
+}
+
+# ============================================================
+# Fit all models (your original list)
+# ============================================================
+
+model_specs <- list(
+  BSLMmin   = list(score_col = "LowestM"),
+  BSHMmin   = list(score_col = "HighestM"),
+  ABSMmin   = list(score_col = "AverageM"),
+  LeftMmin  = list(score_col = "OssificationML"),
+  RightMmin = list(score_col = "OssificationMR")
+)
+
+for (m in names(model_specs)) {
+
+  sc <- model_specs[[m]]$score_col
+
+  res <- fit_poly_loocv_for_score(
+    df        = PolynomialRegrM,
+    score_col = sc,
+    out_name  = m,
+    degree    = 2L
+  )
+
+  PolynomialRegrM <- res$df
+
+  assign(paste0("final_model_", m), res$final_model, envir = .GlobalEnv)
+  assign(paste0("poly_text_",  m), res$polynomial_text, envir = .GlobalEnv)
+}
+
+# ============================================================
+# EXPORT predictions (Final + LOOCV) to Excel
+# ============================================================
+
+out_path <- "C:/Users/ehanninger/OneDrive - Massey University/Desktop/Evis PhD/Chapters/Chapter 4 Bone age/Statistical analysis/bone aging/Without_outlier/EstimatedAges/EstimatedAgeMales.xlsx"
+
+new_cols <- c(
+  "ID",
+  "BSLMmin_Final", "BSLMmin_LOOCV",
+  "BSHMmin_Final", "BSHMmin_LOOCV",
+  "ABSMmin_Final", "ABSMmin_LOOCV",
+  "LeftMmin_Final", "LeftMmin_LOOCV",
+  "RightMmin_Final", "RightMmin_LOOCV"
+)
+
+new_df <- PolynomialRegrM %>%
+  dplyr::select(dplyr::any_of(new_cols))
+
+dir.create(dirname(out_path), recursive = TRUE, showWarnings = FALSE)
+
+if (file.exists(out_path)) {
+  old_df <- readxl::read_xlsx(out_path)
+  export_df <- old_df %>% dplyr::left_join(new_df, by = "ID")
+} else {
+  export_df <- new_df
+}
+
+writexl::write_xlsx(export_df, path = out_path)
+
+cat("\nSaved Female estimates (Final + LOOCV) to:\n",
+    normalizePath(out_path, winslash = "/"), "\n")
+
+# ============================================================
+# METRICS for LOOCV predictions (what you asked for)
+# ============================================================
+
+compute_metrics_loocv <- function(df, pred_col) {
+
+  if (!(pred_col %in% names(df))) stop("Missing column: ", pred_col)
+
+  ok <- complete.cases(df$Age, df[[pred_col]])
+  x  <- df$Age[ok]
+  y  <- df[[pred_col]][ok]
+
+  abs_err <- abs(x - y)
+
+  rho <- suppressWarnings(cor(x, y, method = "spearman", use = "complete.obs"))
+  lm_fit <- lm(y ~ x)
+  lm_sum <- summary(lm_fit)
+
+  list(
+    N = length(x),
+    MeanAbsError = mean(abs_err),
+    MedianAbsError_MAE = median(abs_err),
+    SDAbsError = sd(abs_err),
+    Spearman_rho = rho,
+    Intercept = unname(coef(lm_fit)[1]),
+    Slope = unname(coef(lm_fit)[2]),
+    R2 = unname(lm_sum$r.squared),
+    N_AE_gt_6 = sum(abs_err > 6),
+    N_AE_gt_10 = sum(abs_err > 10),
+    MaxAbsError = max(abs_err)
+  )
+}
+
+loocv_models <- c("BSLMmin_LOOCV", "BSHMmin_LOOCV", "ABSMmin_LOOCV", "LeftMmin_LOOCV", "RightMmin_LOOCV")
+
+metrics_table <- bind_rows(lapply(loocv_models, function(m) {
+  met <- compute_metrics_loocv(PolynomialRegrM, m)
+  tibble(
+    Model = m,
+    N = met$N,
+    MeanAbsError = met$MeanAbsError,
+    MedianAbsError_MAE = met$MedianAbsError_MAE,
+    SDAbsError = met$SDAbsError,
+    Spearman_rho = met$Spearman_rho,
+    N_AE_gt_6 = met$N_AE_gt_6,
+    N_AE_gt_10 = met$N_AE_gt_10,
+    MaxAbsError = met$MaxAbsError,
+    Intercept = met$Intercept,
+    Slope = met$Slope,
+    R2 = met$R2
+  )
+}))
+
+print(metrics_table)
+
+writexl::write_xlsx(
+  metrics_table,
+  "C:/Users/ehanninger/OneDrive - Massey University/Desktop/Evis PhD/Chapters/Chapter 4 Bone age/Statistical analysis/bone aging/Without_outlier/Model_metrics_M_min_LOOCV.xlsx"
+)
+
+# ============================================================
+# PLOTS (panel style) using LOOCV predictions
+# ============================================================
+
+plot_dir_gg <- "C:/Users/ehanninger/OneDrive - Massey University/Desktop/Evis PhD/Chapters/Chapter 4 Bone age/Statistical analysis/bone aging/Without_outlier/Plots_Males_min_LOOCV"
+dir.create(plot_dir_gg, recursive = TRUE, showWarnings = FALSE)
+
+plot_model_panel <- function(df, pred_col, metrics, line1_label) {
+
+  ok <- complete.cases(df$Age, df[[pred_col]])
+  df_plot <- df[ok, ]
+
+  line2_expr <- bquote(
+    italic(n) == .(metrics$N) * ",  " *
+      "MAE = " * .(sprintf("%.2f", metrics$MedianAbsError_MAE)) * ",  " *
+      italic(rho) * " = " * .(sprintf("%.2f", metrics$Spearman_rho))
+  )
+  line2 <- deparse1(line2_expr)
+
+  p <- ggplot(df_plot, aes(x = Age, y = .data[[pred_col]])) +
+    geom_point(shape = 1, size = 2.2, stroke = 0.9, color = "black") +
+    geom_abline(slope = 1, intercept = 0, linetype = "dashed") +
+    geom_smooth(method = "lm", se = FALSE, size = 1.1, color = "blue") +
+    annotate("text", x = 2, y = 33.5, hjust = 0, vjust = 1,
+             label = line1_label, size = 4.3) +
+    annotate("text", x = 2, y = 31.8, hjust = 0, vjust = 1,
+             label = line2, parse = TRUE, size = 4.3) +
+    labs(x = "dental age", y = "predicted age") +
+    coord_fixed(xlim = c(0, 35), ylim = c(0, 35), ratio = 1) +
+    theme_classic(base_size = 14)
+
+  png_file <- file.path(plot_dir_gg, paste0("Plot_M_", pred_col, "_panel.png"))
+  ggsave(filename = png_file, plot = p, width = 5, height = 5, dpi = 300)
+  cat("Saved ggplot panel for", pred_col, "to:", normalizePath(png_file, winslash = "/"), "\n")
+}
+
+line1_labels <- c(
+  BSLMmin   = "Males",
+  BSHMmin   = "Males",
+  ABSMmin   = "Males",
+  LeftMmin  = "Males",
+  RightMmin = "Males"
+)
+
+# plot each LOOCV model
+for (i in seq_along(loocv_models)) {
+  m <- loocv_models[i]
+  base_name <- sub("_LOOCV$", "", m)
+  met <- compute_metrics_loocv(PolynomialRegrM, m)
+  plot_model_panel(PolynomialRegrM, m, met, line1_labels[[base_name]])
+}
+
+## ============================================================
+## FULL MODEL COMPARISON TABLE (LOOCV)
+## (same wide format as your original script)
+## ============================================================
+
+# helper: RMSE from LOOCV predictions
+rmse_from_preds <- function(truth, pred) {
+  ok <- complete.cases(truth, pred)
+  sqrt(mean((truth[ok] - pred[ok])^2))
+}
+
+# helper: metrics from LOOCV column
+metrics_from_loocv_col <- function(df, pred_col) {
+
+  ok <- complete.cases(df$Age, df[[pred_col]])
+  x  <- df$Age[ok]
+  y  <- df[[pred_col]][ok]
+
+  abs_err <- abs(x - y)
+
+  # required summary stats
+  mean_ae   <- mean(abs_err)
+  median_ae <- median(abs_err)      # your MAE in text
+  sd_ae     <- sd(abs_err)
+
+  # Spearman rho (as per your methods text)
+  rho <- suppressWarnings(cor(x, y, method = "spearman", use = "complete.obs"))
+
+  # linear regression: Predicted ~ Age
+  lm_fit <- lm(y ~ x)
+  lm_sum <- summary(lm_fit)
+
+  list(
+    N = length(x),
+    sd_ae = sd_ae,
+    mean_ae = mean_ae,
+    median_ae = median_ae,
+    cor = rho,  # Spearman rho
+    rmse = rmse_from_preds(x, y),
+    n_gt6 = sum(abs_err > 6),
+    n_gt10 = sum(abs_err > 10),
+    max_ae = max(abs_err),
+    intercept = unname(coef(lm_fit)[1]),
+    slope = unname(coef(lm_fit)[2]),
+    r_squared = unname(lm_sum$r.squared)
+  )
+}
+
+# your LOOCV model columns
+model_base  <- c("BSLMmin", "BSHMmin", "ABSMmin", "LeftMmin", "RightMmin")
+model_loocv <- paste0(model_base, "_LOOCV")
+
+# compute metrics for each model
+metrics_list <- list()
+for (i in seq_along(model_loocv)) {
+  m <- model_loocv[i]
+  metrics_list[[m]] <- metrics_from_loocv_col(PolynomialRegrM, m)
+}
+
+# Build comparison table EXACTLY like your original style
+model_comparison <- data.frame(
+  Metric = c("Standard Deviation of Absolute Error",
+             "Mean Absolute Error",
+             "Median Absolute Error (MAE)",
+             "Correlation with Measured Age (Spearman rho)",
+             "Test RMSE (LOOCV)",
+             "N samples with |AE| > 6 years",
+             "N samples with |AE| > 10 years",
+             "Maximum Absolute Error",
+             "Regression intercept",
+             "Regression slope",
+             "Regression R-squared"),
+  check.names = FALSE
+)
+
+append_col <- function(df, model_name, metrics) {
+  df[[model_name]] <- c(
+    metrics$sd_ae,
+    metrics$mean_ae,
+    metrics$median_ae,
+    metrics$cor,
+    metrics$rmse,
+    metrics$n_gt6,
+    metrics$n_gt10,
+    metrics$max_ae,
+    metrics$intercept,
+    metrics$slope,
+    metrics$r_squared
+  )
+  df
+}
+
+for (m in model_loocv) {
+  model_comparison <- append_col(model_comparison, m, metrics_list[[m]])
+}
+
+print(model_comparison)
+
+# Save comparison table to Excel (same idea as your original)
+writexl::write_xlsx(
+  model_comparison,
+  "C:/Users/ehanninger/OneDrive - Massey University/Desktop/Evis PhD/Chapters/Chapter 4 Bone age/Statistical analysis/bone aging/Without_outlier/Model_comparison_M_min_score_with_regression_LOOCV.xlsx"
+)
+
+
+
+```
+
+### **f) Individual scores M**
+
+```{r polynomial regression M individual scores}
+
+
+
+
+set.seed(42)
+
+library(dplyr)
+library(tibble)
+library(ggplot2)
+library(readxl)
+library(writexl)
+
+# ============================================================
+# CHECKS
+# ============================================================
+
+stopifnot(exists("PolynomialRegrM"))
+stopifnot(all(c("ID", "Age") %in% names(PolynomialRegrM)))
+
+fmt_coef <- function(x) formatC(x, digits = 6, format = "fg")
+
+# ============================================================
+# LOOCV polynomial fitter (degree 2)
+# - creates: <out_name>_Final  (full-data fit predictions)
+# - creates: <out_name>_LOOCV  (leave-one-out predictions)
+# - prints polynomial equation from full-data fit
+# ============================================================
+
+fit_poly_loocv_for_score <- function(df, score_col, out_name, degree = 2L) {
+
+  stopifnot(score_col %in% names(df))
+  stopifnot(all(c("ID", "Age") %in% names(df)))
+
+  n <- nrow(df)
+  loocv_pred <- rep(NA_real_, n)
+
+  form <- as.formula(paste0("Age ~ poly(", score_col, ", ", degree, ", raw = TRUE)"))
+
+  # ---- LOOCV loop ----
+  for (i in seq_len(n)) {
+
+    train_data <- df[-i, , drop = FALSE]
+    test_data  <- df[i,  , drop = FALSE]
+
+    # if predictor is NA for the left-out sample, prediction remains NA
+    if (is.na(test_data[[score_col]]) || is.na(test_data$Age)) {
+      loocv_pred[i] <- NA_real_
+      next
+    }
+
+    mod <- lm(form, data = train_data)
+    loocv_pred[i] <- as.numeric(predict(mod, newdata = test_data))
+  }
+
+  # store LOOCV predictions
+  loocv_name <- paste0(out_name, "_LOOCV")
+  df[[loocv_name]] <- loocv_pred
+
+  # final model on full data (equation + final preds)
+  final_model <- lm(form, data = df)
+  coefs <- coef(final_model)
+
+  poly_string <- paste0(
+    fmt_coef(coefs[1]),
+    " + ", fmt_coef(coefs[2]), " * ", score_col,
+    " + ", fmt_coef(coefs[3]), " * ", score_col, "^2"
+  )
+
+  cat("\n==============================\n")
+  cat("Model:", out_name, "(score =", score_col, ")\n")
+  cat("Final polynomial (full data):\n", poly_string, "\n")
+
+  final_name <- paste0(out_name, "_Final")
+  df[[final_name]] <- as.numeric(predict(final_model, newdata = df))
+
+  list(
+    df = df,
+    final_model = final_model,
+    polynomial_text = poly_string,
+    loocv_col = loocv_name,
+    final_col = final_name
+  )
+}
+
+# ============================================================
+# Fit all models (your original list)
+# ============================================================
+
+model_specs <- list(
+  BSLMind   = list(score_col = "LowestD"),
+  BSHMind   = list(score_col = "HighestD"),
+  ABSMind   = list(score_col = "AverageD"),
+  LeftMind  = list(score_col = "OssificationDL"),
+  RightMind = list(score_col = "OssificationDR")
+)
+
+for (m in names(model_specs)) {
+
+  sc <- model_specs[[m]]$score_col
+
+  res <- fit_poly_loocv_for_score(
+    df        = PolynomialRegrM,
+    score_col = sc,
+    out_name  = m,
+    degree    = 2L
+  )
+
+  PolynomialRegrM <- res$df
+
+  assign(paste0("final_model_", m), res$final_model, envir = .GlobalEnv)
+  assign(paste0("poly_text_",  m), res$polynomial_text, envir = .GlobalEnv)
+}
+
+# ============================================================
+# EXPORT predictions (Final + LOOCV) to Excel
+# ============================================================
+
+out_path <- "C:/Users/ehanninger/OneDrive - Massey University/Desktop/Evis PhD/Chapters/Chapter 4 Bone age/Statistical analysis/bone aging/Without_outlier/EstimatedAges/EstimatedAgeMales.xlsx"
+
+new_cols <- c(
+  "ID",
+  "BSLMind_Final", "BSLMind_LOOCV",
+  "BSHMind_Final", "BSHMind_LOOCV",
+  "ABSMind_Final", "ABSMind_LOOCV",
+  "LeftMind_Final", "LeftMind_LOOCV",
+  "RightMind_Final", "RightMind_LOOCV"
+)
+
+new_df <- PolynomialRegrM %>%
+  dplyr::select(dplyr::any_of(new_cols))
+
+dir.create(dirname(out_path), recursive = TRUE, showWarnings = FALSE)
+
+if (file.exists(out_path)) {
+  old_df <- readxl::read_xlsx(out_path)
+  export_df <- old_df %>% dplyr::left_join(new_df, by = "ID")
+} else {
+  export_df <- new_df
+}
+
+writexl::write_xlsx(export_df, path = out_path)
+
+cat("\nSaved Female estimates (Final + LOOCV) to:\n",
+    normalizePath(out_path, winslash = "/"), "\n")
+
+# ============================================================
+# METRICS for LOOCV predictions (what you asked for)
+# ============================================================
+
+compute_metrics_loocv <- function(df, pred_col) {
+
+  if (!(pred_col %in% names(df))) stop("Missing column: ", pred_col)
+
+  ok <- complete.cases(df$Age, df[[pred_col]])
+  x  <- df$Age[ok]
+  y  <- df[[pred_col]][ok]
+
+  abs_err <- abs(x - y)
+
+  rho <- suppressWarnings(cor(x, y, method = "spearman", use = "complete.obs"))
+  lm_fit <- lm(y ~ x)
+  lm_sum <- summary(lm_fit)
+
+  list(
+    N = length(x),
+    MeanAbsError = mean(abs_err),
+    MedianAbsError_MAE = median(abs_err),
+    SDAbsError = sd(abs_err),
+    Spearman_rho = rho,
+    Intercept = unname(coef(lm_fit)[1]),
+    Slope = unname(coef(lm_fit)[2]),
+    R2 = unname(lm_sum$r.squared),
+    N_AE_gt_6 = sum(abs_err > 6),
+    N_AE_gt_10 = sum(abs_err > 10),
+    MaxAbsError = max(abs_err)
+  )
+}
+
+loocv_models <- c("BSLMind_LOOCV", "BSHMind_LOOCV", "ABSMind_LOOCV", "LeftMind_LOOCV", "RightMind_LOOCV")
+
+metrics_table <- bind_rows(lapply(loocv_models, function(m) {
+  met <- compute_metrics_loocv(PolynomialRegrM, m)
+  tibble(
+    Model = m,
+    N = met$N,
+    MeanAbsError = met$MeanAbsError,
+    MedianAbsError_MAE = met$MedianAbsError_MAE,
+    SDAbsError = met$SDAbsError,
+    Spearman_rho = met$Spearman_rho,
+    N_AE_gt_6 = met$N_AE_gt_6,
+    N_AE_gt_10 = met$N_AE_gt_10,
+    MaxAbsError = met$MaxAbsError,
+    Intercept = met$Intercept,
+    Slope = met$Slope,
+    R2 = met$R2
+  )
+}))
+
+print(metrics_table)
+
+writexl::write_xlsx(
+  metrics_table,
+  "C:/Users/ehanninger/OneDrive - Massey University/Desktop/Evis PhD/Chapters/Chapter 4 Bone age/Statistical analysis/bone aging/Without_outlier/Model_metrics_M_ind_LOOCV.xlsx"
+)
+
+# ============================================================
+# PLOTS (panel style) using LOOCV predictions
+# ============================================================
+
+plot_dir_gg <- "C:/Users/ehanninger/OneDrive - Massey University/Desktop/Evis PhD/Chapters/Chapter 4 Bone age/Statistical analysis/bone aging/Without_outlier/Plots_Males_ind_LOOCV"
+dir.create(plot_dir_gg, recursive = TRUE, showWarnings = FALSE)
+
+plot_model_panel <- function(df, pred_col, metrics, line1_label) {
+
+  ok <- complete.cases(df$Age, df[[pred_col]])
+  df_plot <- df[ok, ]
+
+  line2_expr <- bquote(
+    italic(n) == .(metrics$N) * ",  " *
+      "MAE = " * .(sprintf("%.2f", metrics$MedianAbsError_MAE)) * ",  " *
+      italic(rho) * " = " * .(sprintf("%.2f", metrics$Spearman_rho))
+  )
+  line2 <- deparse1(line2_expr)
+
+  p <- ggplot(df_plot, aes(x = Age, y = .data[[pred_col]])) +
+    geom_point(shape = 1, size = 2.2, stroke = 0.9, color = "black") +
+    geom_abline(slope = 1, intercept = 0, linetype = "dashed") +
+    geom_smooth(method = "lm", se = FALSE, size = 1.1, color = "blue") +
+    annotate("text", x = 2, y = 33.5, hjust = 0, vjust = 1,
+             label = line1_label, size = 4.3) +
+    annotate("text", x = 2, y = 31.8, hjust = 0, vjust = 1,
+             label = line2, parse = TRUE, size = 4.3) +
+    labs(x = "dental age", y = "predicted age") +
+    coord_fixed(xlim = c(0, 35), ylim = c(0, 35), ratio = 1) +
+    theme_classic(base_size = 14)
+
+  png_file <- file.path(plot_dir_gg, paste0("Plot_M_", pred_col, "_panel.png"))
+  ggsave(filename = png_file, plot = p, width = 5, height = 5, dpi = 300)
+  cat("Saved ggplot panel for", pred_col, "to:", normalizePath(png_file, winslash = "/"), "\n")
+}
+
+line1_labels <- c(
+  BSLMind   = "Males",
+  BSHMind   = "Males",
+  ABSMind   = "Males",
+  LeftMind  = "Males",
+  RightMind = "Males"
+)
+
+# plot each LOOCV model
+for (i in seq_along(loocv_models)) {
+  m <- loocv_models[i]
+  base_name <- sub("_LOOCV$", "", m)
+  met <- compute_metrics_loocv(PolynomialRegrM, m)
+  plot_model_panel(PolynomialRegrM, m, met, line1_labels[[base_name]])
+}
+
+## ============================================================
+## FULL MODEL COMPARISON TABLE (LOOCV)
+## (same wide format as your original script)
+## ============================================================
+
+# helper: RMSE from LOOCV predictions
+rmse_from_preds <- function(truth, pred) {
+  ok <- complete.cases(truth, pred)
+  sqrt(mean((truth[ok] - pred[ok])^2))
+}
+
+# helper: metrics from LOOCV column
+metrics_from_loocv_col <- function(df, pred_col) {
+
+  ok <- complete.cases(df$Age, df[[pred_col]])
+  x  <- df$Age[ok]
+  y  <- df[[pred_col]][ok]
+
+  abs_err <- abs(x - y)
+
+  # required summary stats
+  mean_ae   <- mean(abs_err)
+  median_ae <- median(abs_err)      # your MAE in text
+  sd_ae     <- sd(abs_err)
+
+  # Spearman rho (as per your methods text)
+  rho <- suppressWarnings(cor(x, y, method = "spearman", use = "complete.obs"))
+
+  # linear regression: Predicted ~ Age
+  lm_fit <- lm(y ~ x)
+  lm_sum <- summary(lm_fit)
+
+  list(
+    N = length(x),
+    sd_ae = sd_ae,
+    mean_ae = mean_ae,
+    median_ae = median_ae,
+    cor = rho,  # Spearman rho
+    rmse = rmse_from_preds(x, y),
+    n_gt6 = sum(abs_err > 6),
+    n_gt10 = sum(abs_err > 10),
+    max_ae = max(abs_err),
+    intercept = unname(coef(lm_fit)[1]),
+    slope = unname(coef(lm_fit)[2]),
+    r_squared = unname(lm_sum$r.squared)
+  )
+}
+
+# your LOOCV model columns
+model_base  <- c("BSLMind", "BSHMind", "ABSMind", "LeftMind", "RightMind")
+model_loocv <- paste0(model_base, "_LOOCV")
+
+# compute metrics for each model
+metrics_list <- list()
+for (i in seq_along(model_loocv)) {
+  m <- model_loocv[i]
+  metrics_list[[m]] <- metrics_from_loocv_col(PolynomialRegrM, m)
+}
+
+# Build comparison table EXACTLY like your original style
+model_comparison <- data.frame(
+  Metric = c("Standard Deviation of Absolute Error",
+             "Mean Absolute Error",
+             "Median Absolute Error (MAE)",
+             "Correlation with Measured Age (Spearman rho)",
+             "Test RMSE (LOOCV)",
+             "N samples with |AE| > 6 years",
+             "N samples with |AE| > 10 years",
+             "Maximum Absolute Error",
+             "Regression intercept",
+             "Regression slope",
+             "Regression R-squared"),
+  check.names = FALSE
+)
+
+append_col <- function(df, model_name, metrics) {
+  df[[model_name]] <- c(
+    metrics$sd_ae,
+    metrics$mean_ae,
+    metrics$median_ae,
+    metrics$cor,
+    metrics$rmse,
+    metrics$n_gt6,
+    metrics$n_gt10,
+    metrics$max_ae,
+    metrics$intercept,
+    metrics$slope,
+    metrics$r_squared
+  )
+  df
+}
+
+for (m in model_loocv) {
+  model_comparison <- append_col(model_comparison, m, metrics_list[[m]])
+}
+
+print(model_comparison)
+
+# Save comparison table to Excel (same idea as your original)
+writexl::write_xlsx(
+  model_comparison,
+  "C:/Users/ehanninger/OneDrive - Massey University/Desktop/Evis PhD/Chapters/Chapter 4 Bone age/Statistical analysis/bone aging/Without_outlier/Model_comparison_M_ind_score_with_regression_LOOCV.xlsx"
+)
+
+
+
+```
+
+
+### **g) Model comparison M**
+
+```{r  comparison M}
+
+## ============================================================
+## Pairwise comparisons (Males) — ALL MODELS (20 total)
+## USING LOOCV AGE PREDICTIONS ONLY
+## ============================================================
+
+suppressPackageStartupMessages({
+  library(dplyr)
+  library(writexl)
+})
+
+delta_mae <- 0.5
+alpha     <- 0.05
+B         <- 1000
+set.seed(12345)
+
+# ---- ALL FEMALE *LOOCV* MODEL COLUMNS ----
+model_names_F <- c(
+  "BSLMavg_LOOCV","BSHMavg_LOOCV","ABSMavg_LOOCV","LeftMavg_LOOCV","RightMavg_LOOCV",
+  "BSLMmax_LOOCV","BSHMmax_LOOCV","ABSMmax_LOOCV","LeftMmax_LOOCV","RightMmax_LOOCV",
+  "BSLMmin_LOOCV","BSHMmin_LOOCV","ABSMmin_LOOCV","LeftMmin_LOOCV","RightMmin_LOOCV",
+  "BSLMind_LOOCV","BSHMind_LOOCV","ABSMind_LOOCV","LeftMind_LOOCV","RightMind_LOOCV"
+)
+
+missing_F <- setdiff(model_names_F, names(PolynomialRegrM))
+if (length(missing_F) > 0) {
+  stop("Missing LOOCV models in PolynomialRegrM: ",
+       paste(missing_F, collapse = ", "))
+}
+
+# ---- Pairwise comparison based on LOOCV predictions ----
+compare_models_mae_F <- function(df, m1, m2, delta_mae, alpha, B) {
+
+  sub_df <- df %>%
+    dplyr::select(ID, Age, dplyr::all_of(c(m1, m2))) %>%
+    dplyr::filter(is.finite(.data[[m1]]),
+                  is.finite(.data[[m2]]))
+
+  n <- nrow(sub_df)
+
+  d1 <- abs(sub_df$Age - sub_df[[m1]])
+  d2 <- abs(sub_df$Age - sub_df[[m2]])
+
+  diff_err <- d1 - d2
+
+  mae  <- mean(abs(diff_err))
+  rmse <- sqrt(mean(diff_err^2))
+
+  boot_mae <- replicate(
+    B,
+    mean(abs(sample(diff_err, replace = TRUE)))
+  )
+
+  mae_CI <- stats::quantile(
+    boot_mae,
+    probs = c(alpha, 1 - alpha),
+    names = FALSE
+  )
+
+  equiv_mae <- (mae_CI[2] <= delta_mae)
+
+  cor_spea <- suppressWarnings(
+    stats::cor(sub_df[[m1]], sub_df[[m2]], method = "spearman")
+  )
+
+  pair_sorted <- sort(c(m1, m2))
+
+  list(
+    model1       = pair_sorted[1],
+    model2       = pair_sorted[2],
+    models       = paste(pair_sorted[1], "vs", pair_sorted[2]),
+    n            = n,
+    MAE          = mae,
+    RMSE         = rmse,
+    MAE_CI       = mae_CI,
+    Equiv_MAE    = equiv_mae,
+    Spearman_rho = cor_spea
+  )
+}
+
+# ---- Run all pairwise comparisons ----
+pairs_F   <- combn(model_names_F, 2, simplify = FALSE)
+
+results_F <- lapply(pairs_F, function(p) {
+  compare_models_mae_F(
+    PolynomialRegrM,
+    p[1],
+    p[2],
+    delta_mae,
+    alpha,
+    B
+  )
+})
+
+# ---- Assemble for Excel ----
+results_F_export <- do.call(rbind, lapply(results_F, function(res) {
+  data.frame(
+    Sex              = "Female",
+    Model_1          = res$model1,
+    Model_2          = res$model2,
+    Model_comparison = res$models,
+    N_pairs          = res$n,
+    Mean_AE_yr       = res$MAE,
+    RMSE_yr          = res$RMSE,
+    CI90_MAE_lower   = res$MAE_CI[1],
+    CI90_MAE_upper   = res$MAE_CI[2],
+    Equivalence_MAE  = ifelse(
+      isTRUE(res$Equiv_MAE),
+      "Equivalent (upper CI ≤ 0.5 yr)",
+      "Not equivalent"
+    ),
+    Spearman_rho     = res$Spearman_rho,
+    stringsAsFactors = FALSE
+  )
+}))
+
+results_F_export <- results_F_export %>%
+  dplyr::arrange(Model_1, Model_2)
+
+# ---- SAVE EXCEL OUTPUT ----
+writexl::write_xlsx(
+  results_F_export,
+  "C:/Users/ehanninger/OneDrive - Massey University/Desktop/Evis PhD/Chapters/Chapter 4 Bone age/Statistical analysis/bone aging/Without_outlier/Males_all_models_comparison_LOOCV.xlsx"
+)
+
+
+```
+
+## **3. Combined model without outlier (right, max)**
+
+
+```{r combined}
+
+
+library(readxl)
+library(dplyr)
+library(writexl)
+library(ggplot2)
+
+# ============================================================
+# LOAD + CLEAN DATA (F + M), THEN COMBINE
+# ============================================================
+
+path_xlsx <- "C:/Users/ehanninger/OneDrive - Massey University/Desktop/Evis PhD/Chapters/Chapter 4 Bone age/Statistical analysis/5. Scores for the whole data set.xlsx"
+
+# Females
+PolynomialRegrF <- read_excel(
+  path_xlsx,
+  sheet = "Females_Aging",
+  na = c("ND", "NA", "")
+) %>%
+  mutate(Age = as.numeric(Age)) %>%
+  filter(!is.na(Age)) %>%
+  filter(!ID %in% c("W08-17Dd",
+                    "KS12-13Dd",
+                    "KS19-20Dd",
+                    "KS19-17Dd")) %>%
+  mutate(Sex = "F")
+
+# Males
+PolynomialRegrM <- read_excel(
+  path_xlsx,
+  sheet = "Males_Aging",
+  na = c("ND", "NA", "")
+) %>%
+  mutate(Age = as.numeric(Age)) %>%
+  filter(!is.na(Age)) %>%
+  filter(!ID %in% c("KS23-45Dd",
+                    "KS09-13Dd",
+                    "KS23-50Dd",
+                    "KS15-16Dd")) %>%
+  mutate(Sex = "M")
+
+# Combine
+PolynomialRegrFM <- bind_rows(PolynomialRegrF, PolynomialRegrM)
+
+stopifnot(is.numeric(PolynomialRegrFM$Age))
+
+# ============================================================
+# LOOCV POLYNOMIAL — DEGREE 2 ONLY
+# Predictor = OssificationR
+# Output column: RightFMmaxWO_LOOCV
+# ============================================================
+
+set.seed(42)
+
+n <- nrow(PolynomialRegrFM)
+loocv_pred <- rep(NA_real_, n)
+
+form <- Age ~ poly(OssificationR, 2, raw = TRUE)
+
+for (i in seq_len(n)) {
+
+  train_df <- PolynomialRegrFM[-i, , drop = FALSE]
+  test_df  <- PolynomialRegrFM[i,  , drop = FALSE]
+
+  if (is.na(test_df$OssificationR)) {
+    loocv_pred[i] <- NA_real_
+    next
+  }
+
+  fit <- lm(form, data = train_df)
+  loocv_pred[i] <- as.numeric(predict(fit, newdata = test_df))
+}
+
+PolynomialRegrFM$RightFMmaxWO_LOOCV <- loocv_pred
+
+cat("Finished LOOCV (combined sexes).\n")
+
+# ============================================================
+# FINAL MODEL ON FULL DATA (FOR UNKNOWN AGES)
+# ============================================================
+
+final_model_RightFMmax <- lm(form, data = PolynomialRegrFM)
+
+coefs <- coef(final_model_RightFMmax)
+
+fmt_coef <- function(x) formatC(x, digits = 6, format = "fg")
+
+poly_formula_RightFMmax <- paste0(
+  fmt_coef(coefs[1]),
+  " + ", fmt_coef(coefs[2]), " * OssificationR",
+  " + ", fmt_coef(coefs[3]), " * OssificationR^2"
+)
+
+cat("\nFinal polynomial (combined sexes, full data):\n", poly_formula_RightFMmax, "\n")
+
+PolynomialRegrFM$RightFMmaxWO_Final <-
+  predict(final_model_RightFMmax, newdata = PolynomialRegrFM)
+
+# ============================================================
+# EXPORT LOOCV + FINAL PREDICTIONS
+# ============================================================
+
+out_path <- "C:/Users/ehanninger/OneDrive - Massey University/Desktop/Evis PhD/Chapters/Chapter 4 Bone age/Statistical analysis/bone aging/Without_outlier/EstimatedAges/EstimatedAgeCombinedSexes_OssificationR_no_outlier.xlsx"
+
+export_df <- PolynomialRegrFM %>%
+  select(ID, Sex, Age, OssificationR,
+         RightFMmaxWO_LOOCV,
+         RightFMmaxWO_Final)
+
+dir.create(dirname(out_path), recursive = TRUE, showWarnings = FALSE)
+write_xlsx(export_df, out_path)
+
+cat("Saved:", normalizePath(out_path, winslash = "/"), "\n")
+
+# ============================================================
+# METRICS — FROM LOOCV ONLY
+# ============================================================
+
+ok <- complete.cases(
+  PolynomialRegrFM$Age,
+  PolynomialRegrFM$RightFMmaxWO_LOOCV
+)
+
+x <- PolynomialRegrFM$Age[ok]
+y <- PolynomialRegrFM$RightFMmaxWO_LOOCV[ok]
+
+abs_err <- abs(x - y)
+
+mean_abs_error   <- mean(abs_err)
+median_abs_error <- median(abs_err)
+sd_abs_error     <- sd(abs_err)
+rmse_error       <- sqrt(mean((x - y)^2))
+rho_val          <- cor(x, y, method = "spearman")
+
+max_abs_error <- max(abs_err)
+n_gt6         <- sum(abs_err > 6)
+n_gt10        <- sum(abs_err > 10)
+
+lm_fit <- lm(y ~ x)
+lm_sum <- summary(lm_fit)
+
+cat("\n===== LOOCV PERFORMANCE (COMBINED SEXES) =====\n")
+cat("Mean AE:", mean_abs_error, "\n")
+cat("Median AE (MAE):", median_abs_error, "\n")
+cat("SD AE:", sd_abs_error, "\n")
+cat("RMSE:", rmse_error, "\n")
+cat("Spearman rho:", rho_val, "\n")
+cat("Max AE:", max_abs_error, "\n")
+cat("N (AE > 6):", n_gt6, "\n")
+cat("N (AE > 10):", n_gt10, "\n")
+cat("Intercept:", coef(lm_fit)[1], "\n")
+cat("Slope:", coef(lm_fit)[2], "\n")
+cat("R2:", lm_sum$r.squared, "\n")
+
+# ============================================================
+# PLOT — USING LOOCV PREDICTIONS
+# ============================================================
+
+N <- length(x)
+
+line1 <- "Polynomial regression - combined sexes"
+
+line2_expr <- bquote(
+  italic(n) == .(N) * ",  " *
+    "MAE = " * .(sprintf("%.2f", median_abs_error)) * ",  " *
+    italic(rho) * " = " * .(sprintf("%.2f", rho_val))
+)
+
+line2 <- paste(deparse(line2_expr), collapse = "")
+
+p <- ggplot(PolynomialRegrFM, aes(x = Age, y = RightFMmaxWO_LOOCV)) +
+  geom_point(shape = 1, size = 2.2, stroke = 0.9) +
+  geom_abline(slope = 1, intercept = 0, linetype = "dashed") +
+  geom_smooth(method = "lm", se = FALSE, size = 1.1, color = "darkred") +
+  annotate("text", x = 2, y = 33.5, hjust = 0, vjust = 1,
+           label = line1, size = 4.3) +
+  annotate("text", x = 2, y = 31.8, hjust = 0, vjust = 1,
+           label = line2, parse = TRUE, size = 4.3) +
+  labs(x = "dental age", y = "predicted age") +
+  coord_fixed(xlim = c(0, 35), ylim = c(0, 35)) +
+  theme_classic(base_size = 14)
+
+png_path <- "C:/Users/ehanninger/OneDrive - Massey University/Desktop/Evis PhD/Chapters/Chapter 4 Bone age/Statistical analysis/bone aging/Without_outlier/Right_combined_sexes_without_outlier_poly_LOOCV.png"
+
+ggsave(png_path, plot = p, width = 6, height = 5, dpi = 600)
+cat("Saved plot:", normalizePath(png_path, winslash = "/"), "\n")
+
+# ============================================================
+# PREDICT UNKNOWN AGES USING FINAL MODEL (BOTH SHEETS)
+# ============================================================
+
+all_females <- read_excel(
+  path_xlsx,
+  sheet = "Females_Aging",
+  na = c("ND", "NA", "")
+) %>%
+  mutate(Age = as.numeric(Age), Sex = "F")
+
+all_males <- read_excel(
+  path_xlsx,
+  sheet = "Males_Aging",
+  na = c("ND", "NA", "")
+) %>%
+  mutate(Age = as.numeric(Age), Sex = "M")
+
+all_combined <- bind_rows(all_females, all_males)
+
+unknown_age_combined <- all_combined %>%
+  filter(is.na(Age)) %>%
+  filter(!is.na(OssificationR))
+
+unknown_age_combined$Age_Estimated <-
+  predict(final_model_RightFMmax, newdata = unknown_age_combined)
+
+age_unknown_out_combined <- unknown_age_combined %>%
+  select(ID, Sex, Age, OssificationR, Age_Estimated)
+
+out_path_unknown_combined <- "C:/Users/ehanninger/OneDrive - Massey University/Desktop/Evis PhD/Chapters/Chapter 4 Bone age/Statistical analysis/bone aging/Without_outlier/EstimatedAges/AgeEstimationUnknownAges_CombinedSexes.xlsx"
+
+dir.create(dirname(out_path_unknown_combined), recursive = TRUE, showWarnings = FALSE)
+write_xlsx(age_unknown_out_combined, out_path_unknown_combined)
+
+cat("Saved unknown-age estimates to:",
+    normalizePath(out_path_unknown_combined, winslash = "/"), "\n")
+
+
+```
+
+
+## **4. CAP without outlier**
+
+
+```{r CAP WO}
+
+
+rm(list = ls())
+
+library(readxl)
+library(dplyr)
+
+# ============================================================
+# Load CAP_redo.xlsx
+# ============================================================
+file_path <- "C:/Users/ehanninger/OneDrive - Massey University/Desktop/Evis PhD/Chapters/Chapter 4 Bone age/Statistical analysis/CAP_redo.xlsx"
+
+cap_raw <- read_excel(file_path)
+
+# Expect columns: DentalAge, CAPage, Sex
+cap_dat <- cap_raw %>%
+  select(Sex, DentalAge, CAPage) %>%
+  filter(!is.na(Sex), !is.na(DentalAge), !is.na(CAPage)) %>%
+  mutate(Sex = as.factor(Sex))
+
+# ============================================================
+# Function to compute metrics
+# ============================================================
+compute_metrics <- function(df, sex_label) {
+
+  df <- df %>% mutate(abs_error = abs(CAPage - DentalAge))
+
+  mean_abs   <- mean(df$abs_error)
+  median_abs <- median(df$abs_error)
+  sd_abs     <- sd(df$abs_error)
+
+  # NEW: extreme error summaries
+  max_abs  <- max(df$abs_error)
+  n_gt6    <- sum(df$abs_error > 6)
+  n_gt10   <- sum(df$abs_error > 10)
+
+  spearman_rho <- cor(df$DentalAge, df$CAPage,
+                      method = "spearman",
+                      use = "complete.obs")
+
+  lm_fit <- lm(CAPage ~ DentalAge, data = df)
+  lm_sum <- summary(lm_fit)
+
+  intercept <- coef(lm_fit)[1]
+  slope     <- coef(lm_fit)[2]
+  r2        <- lm_sum$r.squared
+
+  cat("============================================================\n")
+  cat("CAP Accuracy —", sex_label, "\n")
+  cat("N =", nrow(df), "\n\n")
+
+  cat("Absolute error |CAPage - DentalAge| (years):\n")
+  cat(sprintf("  Mean   = %.3f\n", mean_abs))
+  cat(sprintf("  Median = %.3f\n", median_abs))
+  cat(sprintf("  SD     = %.3f\n", sd_abs))
+  cat(sprintf("  Max    = %.3f\n\n", max_abs))
+
+  cat("Extreme absolute errors:\n")
+  cat(sprintf("  > 6 years  = %d\n", n_gt6))
+  cat(sprintf("  > 10 years = %d\n\n", n_gt10))
+
+  cat("Association (Spearman’s ρ):\n")
+  cat(sprintf("  ρ = %.3f\n\n", spearman_rho))
+
+  cat("Linear regression: CAPage ~ DentalAge\n")
+  cat(sprintf("  Intercept = %.3f\n", intercept))
+  cat(sprintf("  Slope     = %.3f\n", slope))
+  cat(sprintf("  R²        = %.3f\n", r2))
+  cat("============================================================\n\n")
+}
+
+# ============================================================
+# Run metrics for females and males
+# ============================================================
+cap_female <- filter(cap_dat, Sex %in% c("F", "Female", "f", "female"))
+cap_male   <- filter(cap_dat, Sex %in% c("M", "Male", "m", "male"))
+
+compute_metrics(cap_female, "FEMALES")
+compute_metrics(cap_male,   "MALES")
+
+# ============================================================
+# Simple regression plots (base R)
+# ============================================================
+
+par(mfrow = c(1, 2))  # two plots side by side
+
+# ---------------------------
+# FEMALES
+# ---------------------------
+plot(cap_female$DentalAge,
+     cap_female$CAPage,
+     main = "CAP vs Dental Age (Females)",
+     xlab = "Dental Age (years)",
+     ylab = "CAP Age (years)",
+     pch = 16,
+     xlim = c(0, 30),
+     ylim = c(0, 30))
+
+abline(lm(CAPage ~ DentalAge, data = cap_female), lwd = 2)
+abline(0, 1, lty = 2)
+
+# ---------------------------
+# MALES
+# ---------------------------
+plot(cap_male$DentalAge,
+     cap_male$CAPage,
+     main = "CAP vs Dental Age (Males)",
+     xlab = "Dental Age (years)",
+     ylab = "CAP Age (years)",
+     pch = 16,
+     xlim = c(0, 30),
+     ylim = c(0, 30))
+
+abline(lm(CAPage ~ DentalAge, data = cap_male), lwd = 2)
+abline(0, 1, lty = 2)
+
+par(mfrow = c(1, 1))  # reset layout
+
+
+
+```
+
+
+## **5. CAP combined without outlier**
+
+
+```{r CAP combined WO}
+
+
+rm(list = ls())
+
+library(readxl)
+library(dplyr)
+library(ggplot2)
+
+# ============================================================
+# Load CAP file
+# ============================================================
+file_path <- "C:/Users/ehanninger/OneDrive - Massey University/Desktop/Evis PhD/Chapters/Chapter 4 Bone age/Statistical analysis/CAP_redo.xlsx"
+# file_path <- "C:/Users/ehanninger/OneDrive - Massey University/Desktop/Evis PhD/Chapters/Chapter 4 Bone age/Statistical analysis/CAP_combined.xlsx"
+
+cap_raw <- read_excel(file_path)
+
+cap_dat <- cap_raw %>%
+  select(any_of(c("DentalAge", "CAPage"))) %>%
+  filter(!is.na(DentalAge), !is.na(CAPage))
+
+# ============================================================
+# Metrics (COMBINED) — compute in global env so plot can use them
+# ============================================================
+cap_dat <- cap_dat %>%
+  mutate(abs_error = abs(CAPage - DentalAge))
+
+N <- nrow(cap_dat)
+
+mean_abs_error   <- mean(cap_dat$abs_error)
+median_abs_error <- median(cap_dat$abs_error)
+sd_abs_error     <- sd(cap_dat$abs_error)
+
+max_abs_error <- max(cap_dat$abs_error)
+n_gt6         <- sum(cap_dat$abs_error > 6)
+n_gt10        <- sum(cap_dat$abs_error > 10)
+
+rho_val <- cor(cap_dat$DentalAge, cap_dat$CAPage, method = "spearman", use = "complete.obs")
+
+lm_fit <- lm(CAPage ~ DentalAge, data = cap_dat)
+lm_sum <- summary(lm_fit)
+
+intercept <- coef(lm_fit)[1]
+slope     <- coef(lm_fit)[2]
+r2        <- lm_sum$r.squared
+
+cat("============================================================\n")
+cat("CAP Accuracy — COMBINED (ALL SEXES)\n")
+cat("N =", N, "\n\n")
+cat("Absolute error |CAPage - DentalAge| (years):\n")
+cat(sprintf("  Mean   = %.3f\n", mean_abs_error))
+cat(sprintf("  Median = %.3f\n", median_abs_error))
+cat(sprintf("  SD     = %.3f\n", sd_abs_error))
+cat(sprintf("  Max    = %.3f\n\n", max_abs_error))
+cat("Extreme absolute errors:\n")
+cat(sprintf("  > 6 years  = %d\n", n_gt6))
+cat(sprintf("  > 10 years = %d\n\n", n_gt10))
+cat("Association (Spearman’s ρ):\n")
+cat(sprintf("  ρ = %.3f\n\n", rho_val))
+cat("Linear regression: CAPage ~ DentalAge\n")
+cat(sprintf("  Intercept = %.3f\n", intercept))
+cat(sprintf("  Slope     = %.3f\n", slope))
+cat(sprintf("  R²        = %.3f\n", r2))
+cat("============================================================\n\n")
+
+# ============================================================
+# Plot (ggplot) — Combined
+# ============================================================
+line1 <- "CAP - combined sexes"
+
+line2_expr <- bquote(
+  italic(n) == .(N) * ",  " *
+    "MAE = " * .(sprintf("%.2f", median_abs_error)) * ",  " *
+    italic(rho) * " = " * .(sprintf("%.2f", rho_val))
+)
+
+line2 <- paste(deparse(line2_expr), collapse = "")
+
+p <- ggplot(cap_dat, aes(x = DentalAge, y = CAPage)) +
+  geom_point(shape = 1, size = 2.2, stroke = 0.9) +
+  geom_abline(slope = 1, intercept = 0, linetype = "dashed") +
+  geom_smooth(method = "lm", se = FALSE, linewidth = 1.1, color = "orange") +
+  annotate("text", x = 2, y = 33.5, hjust = 0, vjust = 1,
+           label = line1, size = 4.3) +
+  annotate("text", x = 2, y = 31.8, hjust = 0, vjust = 1,
+           label = line2, parse = TRUE, size = 4.3) +
+  labs(x = "dental age", y = "predicted age") +
+  coord_fixed(xlim = c(0, 35), ylim = c(0, 35)) +
+  theme_classic(base_size = 14)
+
+# ============================================================
+# Save plot
+# ============================================================
+png_path <- "C:/Users/ehanninger/OneDrive - Massey University/Desktop/Evis PhD/Chapters/Chapter 4 Bone age/Statistical analysis/Bone aging/Without_outlier/Right_combined_sexes_without_outlier_CAP_LOOCV.png"
+
+# Create folder if it doesn't exist (prevents silent save errors)
+out_dir <- dirname(png_path)
+if (!dir.exists(out_dir)) dir.create(out_dir, recursive = TRUE)
+
+ggsave(png_path, plot = p, width = 6, height = 5, dpi = 600)
+cat("Saved plot:", normalizePath(png_path, winslash = "/"), "\n")
+```
